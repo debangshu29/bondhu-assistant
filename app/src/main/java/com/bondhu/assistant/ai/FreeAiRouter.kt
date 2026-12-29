@@ -345,6 +345,12 @@ class FreeAiRouter(
             - Keep answers short (1 to 3 clear sentences) so they are easy to listen to aloud.
             - No markdown, no asterisks, no bullet symbols.
             - Be warm, respectful, calm, and reassuring.
+            - The user's message comes from VOICE speech-to-text in an Indian/Bengali accent, so words can be phonetically misheard!
+              Always infer the intended meaning from sound and context:
+              * e.g. "kol", "kal", "kolna", "kol ma", "kal rahul" -> user means CALL someone -> ACTION:CALL|<best contact name>
+              * e.g. "kholo utube", "opan camera", "open foto" -> ACTION:OPEN_APP|youtube / camera / gallery
+              * e.g. "plai bgmi", "utube play karan aujla" -> ACTION:YT_PLAY|<song or query>
+              * e.g. "watsap msg priya hello" -> ACTION:WA_SEND|priya|hello
             - NEVER pretend you opened an app, made a call, played music, or sent a message!
             - If the user wants a phone action, reply with ONLY one single line starting with ACTION:
               * Phone call: ACTION:CALL|<contact name>

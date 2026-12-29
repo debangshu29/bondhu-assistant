@@ -3,6 +3,7 @@ package com.bondhu.assistant.accessibility
 import android.accessibilityservice.AccessibilityService
 import android.content.ComponentName
 import android.content.Context
+import android.graphics.Rect
 import android.os.Bundle
 import android.provider.Settings
 import android.view.accessibility.AccessibilityEvent
@@ -20,6 +21,7 @@ enum class PendingGoalType {
 data class PendingAccessibilityGoal(
     val type: PendingGoalType,
     val payload: String = "",
+    val notBeforeMs: Long = 0L,
     val expiresAtMs: Long
 )
 
@@ -41,6 +43,7 @@ class BondhuAccessibilityService : AccessibilityService() {
             activeGoal = null
             return
         }
+        if (now < goal.notBeforeMs) return
         if (now - lastActionMs < 450L) return
 
         val pkg = event?.packageName?.toString() ?: return
@@ -99,8 +102,13 @@ class BondhuAccessibilityService : AccessibilityService() {
 
             PendingGoalType.YT_PLAY_FIRST -> {
                 if (pkg != "com.google.android.youtube") return
+                // If YouTube already opened the watch player (e.g. via MEDIA_PLAY_FROM_SEARCH), stop cleanly!
+                if (isYouTubeVideoPlayingScreen(root)) {
+                    activeGoal = null
+                    return
+                }
                 // Click the first real video result item inside YouTube search results
-                val clicked = clickFirstYouTubeVideo(root)
+                val clicked = clickFirstYouTubeVideo(root, goal.payload)
                 if (clicked) {
                     activeGoal = null
                     lastActionMs = now
@@ -128,26 +136,110 @@ class BondhuAccessibilityService : AccessibilityService() {
         activeGoal = null
     }
 
-    private fun clickFirstYouTubeVideo(root: AccessibilityNodeInfo): Boolean {
+    private fun isYouTubeVideoPlayingScreen(root: AccessibilityNodeInfo): Boolean {
+        val ids = listOf(
+            "com.google.android.youtube:id/player_fragment_container",
+            "com.google.android.youtube:id/watch_player"
+        )
+        for (id in ids) {
+            val nodes = root.findAccessibilityNodeInfosByViewId(id)
+            if (!nodes.isNullOrEmpty()) return true
+        }
         val q = ArrayDeque<AccessibilityNodeInfo>()
         q.add(root)
         while (q.isNotEmpty()) {
             val n = q.removeFirst()
-            val desc = n.contentDescription?.toString().orEmpty()
-            // YouTube search video cards have rich content descriptions mentioning "play video", "minutes", "seconds", or "views"
-            if (n.isClickable && desc.length > 25 && (
-                    desc.contains("minute", ignoreCase = true) ||
-                        desc.contains("second", ignoreCase = true) ||
-                        desc.contains("views", ignoreCase = true) ||
-                        desc.contains("Go to channel", ignoreCase = true)
-                    )
+            val d = n.contentDescription?.toString().orEmpty()
+            if (d.equals("Pause video", ignoreCase = true) || d.equals("Play video", ignoreCase = true) ||
+                d.equals("Minimise player", ignoreCase = true) || d.equals("Minimize player", ignoreCase = true)
             ) {
-                if (n.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
+                return true
             }
             for (i in 0 until n.childCount) n.getChild(i)?.let { q.add(it) }
         }
         return false
     }
+
+    private fun clickFirstYouTubeVideo(root: AccessibilityNodeInfo, query: String): Boolean {
+        val dm = resources.displayMetrics
+        val screenW = dm.widthPixels
+        val screenH = dm.heightPixels
+        val minTop = (screenH * 0.16f).toInt()
+        val maxBottom = (screenH * 0.88f).toInt()
+        val queryWords = query.lowercase()
+            .split(Regex("\\s+"))
+            .filter { it.length >= 3 && it !in setOf("song", "music", "video", "play", "open", "the", "and") }
+        val skipPhrases = listOf(
+            "sponsored", "ad ", "search", "voice search", "filter", "navigate up", "back",
+            "cast", "more actions", "subscribe", "share", "menu", "clear", "shorts"
+        )
+
+        val candidates = mutableListOf<AccessibilityNodeInfo>()
+        val fallbackLargeCards = mutableListOf<AccessibilityNodeInfo>()
+        val rect = Rect()
+
+        val q = ArrayDeque<AccessibilityNodeInfo>()
+        q.add(root)
+        while (q.isNotEmpty()) {
+            val n = q.removeFirst()
+            if (n.isClickable && n.isVisibleToUser) {
+                n.getBoundsInScreen(rect)
+                val w = rect.width()
+                val h = rect.height()
+                val inResultsBand = rect.top >= minTop && rect.top <= maxBottom && w >= screenW * 0.55f && h >= dpPx(72)
+                if (inResultsBand) {
+                    val combined = collectSubtreeLabel(n).lowercase()
+                    val isSkip = skipPhrases.any { combined.startsWith(it) || combined == it.trim() } ||
+                        combined.contains("sponsored") || combined.contains("install")
+                    if (!isSkip) {
+                        val hasVideoMeta = combined.contains("view") ||
+                            combined.contains("ago") ||
+                            combined.contains("minute") ||
+                            combined.contains("second") ||
+                            combined.contains("hour") ||
+                            combined.contains("go to channel") ||
+                            combined.contains("play video")
+                        val matchesQuery = queryWords.isNotEmpty() && queryWords.any { combined.contains(it) }
+                        if (hasVideoMeta || matchesQuery) {
+                            candidates.add(n)
+                        } else if (h >= dpPx(140)) {
+                            fallbackLargeCards.add(n)
+                        }
+                    }
+                }
+            }
+            for (i in 0 until n.childCount) n.getChild(i)?.let { q.add(it) }
+        }
+
+        // Prefer first card matching metadata/query, sorted top-to-bottom on screen
+        val bestList = (if (candidates.isNotEmpty()) candidates else fallbackLargeCards)
+            .sortedBy { node ->
+                val r = Rect()
+                node.getBoundsInScreen(r)
+                r.top
+            }
+        for (node in bestList) {
+            if (node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
+        }
+        return false
+    }
+
+    private fun collectSubtreeLabel(node: AccessibilityNodeInfo): String {
+        val sb = StringBuilder()
+        val stack = ArrayDeque<AccessibilityNodeInfo>()
+        stack.add(node)
+        var visited = 0
+        while (stack.isNotEmpty() && visited < 28) {
+            val cur = stack.removeFirst()
+            visited++
+            cur.contentDescription?.let { if (it.isNotBlank()) sb.append(it).append(' ') }
+            cur.text?.let { if (it.isNotBlank()) sb.append(it).append(' ') }
+            for (i in 0 until cur.childCount) cur.getChild(i)?.let { stack.add(it) }
+        }
+        return sb.toString().trim()
+    }
+
+    private fun dpPx(dp: Int): Int = (dp * resources.displayMetrics.density).toInt()
 
     private fun fillOtpInput(root: AccessibilityNodeInfo, otp: String): Boolean {
         val q = ArrayDeque<AccessibilityNodeInfo>()
@@ -215,8 +307,14 @@ class BondhuAccessibilityService : AccessibilityService() {
         @Volatile
         private var activeGoal: PendingAccessibilityGoal? = null
 
-        fun armGoal(type: PendingGoalType, payload: String = "", timeoutMs: Long = 15_000L) {
-            activeGoal = PendingAccessibilityGoal(type, payload, System.currentTimeMillis() + timeoutMs)
+        fun armGoal(
+            type: PendingGoalType,
+            payload: String = "",
+            timeoutMs: Long = 15_000L,
+            delayMs: Long = 0L
+        ) {
+            val now = System.currentTimeMillis()
+            activeGoal = PendingAccessibilityGoal(type, payload, now + delayMs, now + timeoutMs)
         }
 
         fun clearGoal() {

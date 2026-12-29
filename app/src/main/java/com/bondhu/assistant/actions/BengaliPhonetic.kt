@@ -99,15 +99,21 @@ object BengaliPhonetic {
     /** Common Bengali-script English command words normalized back to English for matching. */
     fun normalizeBengaliCommands(raw: String): String {
         var s = raw
+            .replace("\u09A1\u09BC", "\u09DC")
+            .replace("\u09A2\u09BC", "\u09DD")
+            .replace("\u09AF\u09BC", "\u09DF")
         val replacements = listOf(
             "ওপেন" to "open",
             "ফোন" to "phone",
             "কল" to "call",
             "ডায়াল" to "dial",
+            "ডায়াল" to "dial",
             "মেসেজ" to "message",
             "ম্যাসেজ" to "message",
             "হোয়াটসঅ্যাপ" to "whatsapp",
+            "হোয়াটসঅ্যাপ" to "whatsapp",
             "হোয়াটস্যাপ" to "whatsapp",
+            "হোয়াটস্যাপ" to "whatsapp",
             "ইউটিউব" to "youtube",
             "অ্যান্ড" to "and",
             "এন্ড" to "and",
@@ -121,6 +127,7 @@ object BengaliPhonetic {
             "ভলিউম" to "volume",
             "সাউন্ড" to "sound",
             "ওয়াইফাই" to "wifi",
+            "ওয়াইফাই" to "wifi",
             "ক্যামেরা" to "camera",
             "গ্যালারি" to "gallery",
             "ফটো" to "photos",
@@ -136,5 +143,76 @@ object BengaliPhonetic {
             s = s.replace(bn, en)
         }
         return s
+    }
+
+    /**
+     * Repairs common Whisper / STT phonetic slips in Indian English & Banglish commands
+     * without hardcoding any contact names!
+     * Examples:
+     *   "kolna" -> "call na" (then ContactsHelper phonetic 1-edit match resolves "Maa"/"Ma"!)
+     *   "kal rahul" -> "call rahul"
+     *   "kholo utube plai bgmi" -> "open youtube play bgmi"
+     *   "watsap msg priya hello" -> "whatsapp message priya hello"
+     */
+    fun normalizePhoneticEnglish(raw: String): String {
+        var s = raw.trim().replace(Regex("\\s+"), " ")
+        // Fix multi-word splits first
+        s = s
+            .replace(Regex("(?i)\\bu\\s+tube\\b"), "youtube")
+            .replace(Regex("(?i)\\byou\\s+tube\\b"), "youtube")
+            .replace(Regex("(?i)\\bwhats\\s+app\\b"), "whatsapp")
+            .replace(Regex("(?i)\\bwi\\s+fi\\b"), "wifi")
+            .replace(Regex("(?i)\\bwi-fi\\b"), "wifi")
+
+        // Fix single-word phonetic command variants (word boundaries keep contact names safe!)
+        val wordFixes = listOf(
+            Regex("(?i)\\b(?:kol|kal|koll|kall|caul|caal|corl|kawl|cawl)\\b") to "call",
+            Regex("(?i)\\b(?:opan|opin|opn|kholo|khulo|khol)\\b") to "open",
+            Regex("(?i)\\b(?:utube|youtub|yutube|youtoob|utub)\\b") to "youtube",
+            Regex("(?i)\\b(?:watsap|whatsap|wattsapp|whtsapp|whasapp)\\b") to "whatsapp",
+            Regex("(?i)\\b(?:camra|kamra|cemera|kamarah)\\b") to "camera",
+            Regex("(?i)\\b(?:galari|galery|gellary|gallary)\\b") to "gallery",
+            Regex("(?i)\\b(?:massege|meseg|masage|messege|mesage|messge)\\b") to "message",
+            Regex("(?i)\\b(?:plai|paly|plei|chalao|chala|bajao)\\b") to "play",
+            Regex("(?i)\\b(?:volum|volium|bolume|awaj)\\b") to "volume",
+            Regex("(?i)\\b(?:waifi|waify|wifii)\\b") to "wifi"
+        )
+        for ((regex, replacement) in wordFixes) {
+            s = s.replace(regex, replacement)
+        }
+
+        // Handle fused single-token call commands like "kolna", "kalma", "callmaa"
+        // (e.g. Whisper hears "call maa" as one word "kolna"!)
+        val fusedCall = Regex("(?i)^(?:call|kol|kal|koll|kall)([a-z]{2,14})$").matchEntire(s)
+        if (fusedCall != null) {
+            val rest = fusedCall.groupValues[1]
+            // Avoid breaking real English words like "called", "caller", "calling"
+            if (rest.lowercase() !in setOf("ed", "er", "ing", "s", "back", "me", "in")) {
+                s = "call $rest"
+            }
+        }
+        return s.replace(Regex("\\s+"), " ").trim()
+    }
+
+    /** Small exact Levenshtein edit distance (used for gentle phonetic contact matching). */
+    fun editDistance(a: String, b: String): Int {
+        if (a == b) return 0
+        if (a.isEmpty()) return b.length
+        if (b.isEmpty()) return a.length
+        val prev = IntArray(b.length + 1) { it }
+        val curr = IntArray(b.length + 1)
+        for (i in 1..a.length) {
+            curr[0] = i
+            for (j in 1..b.length) {
+                val cost = if (a[i - 1] == b[j - 1]) 0 else 1
+                curr[j] = minOf(
+                    curr[j - 1] + 1,
+                    prev[j] + 1,
+                    prev[j - 1] + cost
+                )
+            }
+            for (j in 0..b.length) prev[j] = curr[j]
+        }
+        return prev[b.length]
     }
 }

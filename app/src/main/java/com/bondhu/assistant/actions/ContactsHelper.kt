@@ -40,9 +40,41 @@ object ContactsHelper {
         if (qLat in setOf("ma", "maa", "m") && cLat in setOf("ma", "maa", "mom", "mother", "amma", "ammi")) return true
         if (qLat in setOf("baba", "bab") && cLat in setOf("baba", "dad", "father", "papa", "abba")) return true
 
-        // Word-level match (e.g. "Rahul" matches "Rahul Roy")
+        // 4. Gentle phonetic 1-edit-distance match (e.g. Whisper hears "Maa" as "na", "Rahul" as "rahu", "Baba" as "bada")
+        // Checked safely across ANY contact name with zero hardcoding!
+        if (isPhoneticNearMatch(cLat, qLat)) return true
+
+        // Word-level match (e.g. "Rahul" matches "Rahul Roy", "na" matches "Ma")
         val cWords = cLat.split(" ").filter { it.isNotBlank() }
-        if (qLat.length >= 2 && cWords.any { it == qLat || (qSkel.length >= 2 && BengaliPhonetic.skeleton(it) == qSkel) }) {
+        if (qLat.length >= 2 && cWords.any {
+                it == qLat ||
+                    (qSkel.length >= 2 && BengaliPhonetic.skeleton(it) == qSkel) ||
+                    isPhoneticNearMatch(it, qLat)
+            }
+        ) {
+            return true
+        }
+        return false
+    }
+
+    /** True if two short Latin names are 1 phonetic edit apart (like nasal m<->n, b<->d, dropped letter). */
+    private fun isPhoneticNearMatch(candidate: String, query: String): Boolean {
+        val c = candidate.lowercase().replace(Regex("[^a-z]"), "")
+        val q = query.lowercase().replace(Regex("[^a-z]"), "")
+        if (c.length < 2 || q.length < 2) return false
+        // Nasal m<->n slip for very short 2-3 letter names ("ma"/"maa" <-> "na"/"naa")
+        if (q.length in 2..3 && c.length in 2..3) {
+            val qNorm = q.replace(Regex("a+"), "a")
+            val cNorm = c.replace(Regex("a+"), "a")
+            if (qNorm == cNorm) return true
+            if (qNorm.length == 2 && cNorm.length == 2 && BengaliPhonetic.editDistance(qNorm, cNorm) == 1 &&
+                qNorm.last() == cNorm.last()
+            ) {
+                return true
+            }
+        }
+        // General 1-edit distance for names length >= 4 (e.g. "rahu" <-> "rahul", "bada" <-> "baba")
+        if (q.length >= 4 && c.length >= 4 && BengaliPhonetic.editDistance(c, q) == 1) {
             return true
         }
         return false
@@ -149,7 +181,7 @@ object ContactsHelper {
             } catch (_: Exception) {
             }
         }
-        val base = "Bondhu, YouTube, WhatsApp, camera, music, Wi-Fi, volume, yes, no, হ্যাঁ, না"
+        val base = "Call Maa, Call Baba, WhatsApp message, Open YouTube and play, Open camera, Open photos, Read messages, Wi-Fi, Volume, Yes, No, হ্যাঁ, না, কল করো, মেসেজ পাঠাও"
         return if (names.isEmpty()) base else "$base, ${names.joinToString(", ")}"
     }
 

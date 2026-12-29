@@ -46,10 +46,12 @@ object OfflineIntentMatcher {
         if (rawOrig.isBlank()) return null
 
         // Normalize Bengali-script English words ("ওপেন ফোন" -> "open phone", "কল মা" -> "call মা")
-        val raw = BengaliPhonetic.normalizeBengaliCommands(rawOrig)
+        // AND repair common Whisper phonetic slips ("kolna" -> "call na", "kal rahul" -> "call rahul", "utube" -> "youtube")
+        val bnNorm = BengaliPhonetic.normalizeBengaliCommands(rawOrig)
             .replace(Regex("[।,?!]+"), " ")
             .replace(Regex("\\s+"), " ")
             .trim()
+        val raw = BengaliPhonetic.normalizePhoneticEnglish(bnNorm)
         val t = raw.lowercase(Locale.ROOT)
 
         // Cancel / stop commands (checked first!)
@@ -85,11 +87,11 @@ object OfflineIntentMatcher {
         }
 
         // YouTube search & play (MUST come BEFORE generic "open youtube"!)
-        Regex("""(?i)(?:open\s+youtube\s+and\s+)?(?:play|search|find)\s+(?:a\s+song\s+(?:of|by)\s+|song\s+|video\s+)?(.+?)\s+(?:on|in)\s+youtube""").find(raw)?.let { m ->
+        Regex("""(?i)(?:open\s+youtube\s+(?:and\s+)?)?(?:play|search|find)\s+(?:a\s+song\s+(?:of|by)\s+|song\s+|video\s+)?(.+?)\s+(?:on|in)\s+youtube""").find(raw)?.let { m ->
             val q = m.groupValues[1].trim()
             if (q.isNotBlank()) return OfflineCommand.PlayYouTube(q)
         }
-        Regex("""(?i)open\s+youtube\s+and\s+(?:play|search|find)\s+(?:a\s+song\s+(?:of|by)\s+|song\s+|video\s+)?(.+)""").find(raw)?.let { m ->
+        Regex("""(?i)open\s+youtube\s+(?:and\s+)?(?:play|search|find)\s+(?:a\s+song\s+(?:of|by)\s+|song\s+|video\s+)?(.+)""").find(raw)?.let { m ->
             val q = m.groupValues[1].trim()
             if (q.isNotBlank()) return OfflineCommand.PlayYouTube(q)
         }
@@ -155,10 +157,10 @@ object OfflineIntentMatcher {
         // Natural WhatsApp message sending (handles English, Banglish, AND normalized Bengali!)
         // e.g. "message Rahul hello", "send message to Rahul saying hello", "মেসেজ রাহুল হ্যালো" -> "message রাহুল hello"
         val waSendPatterns = listOf(
-            Regex("""(?i)(?:send\s+)?(?:a\s+)?whatsapp\s+(?:message\s+)?(?:to\s+)?(\S+)\s+(?:saying|that|msg|message|:|-)\s+(.+)"""),
+            Regex("""(?i)(?:send\s+)?(?:a\s+)?whatsapp\s+(?:(?:message|msg|text)\s+)?(?:to\s+)?(\S+)\s+(?:saying|that|msg|message|:|-)\s+(.+)"""),
             Regex("""(?i)(?:send\s+)?(?:a\s+)?(?:message|msg|text)\s+(?:to\s+)?(\S+)\s+(?:on\s+whatsapp\s+)?(?:saying|that|:|-)\s+(.+)"""),
             Regex("""(?i)(?:message|msg|text|whatsapp)\s+(?:to\s+)?(\S+)\s+on\s+whatsapp\s+(.+)"""),
-            Regex("""(?i)(?:send\s+)?(?:a\s+)?whatsapp\s+(?:to\s+)?(\S+)\s+(.+)"""),
+            Regex("""(?i)(?:send\s+)?(?:a\s+)?whatsapp\s+(?:(?:message|msg|text)\s+)?(?:to\s+)?(\S+)\s+(.+)"""),
             Regex("""(?i)(?:send\s+)?(?:a\s+)?(?:message|msg|text)\s+(?:to\s+)?(\S+)\s+(.+)""")
         )
         for (regex in waSendPatterns) {
@@ -166,7 +168,7 @@ object OfflineIntentMatcher {
                 val target = m.groupValues[1].trim()
                 val msg = m.groupValues[2].trim()
                 if (target.isNotBlank() && msg.isNotBlank() &&
-                    target.lowercase() !in setOf("open", "খোলো", "read", "my", "new", "me", "the", "someone", "on", "in", "করো", "পাঠাও", "লেখো", "দাও")
+                    target.lowercase() !in setOf("open", "খোলো", "read", "my", "new", "me", "the", "someone", "on", "in", "করো", "পাঠাও", "লেখো", "দাও", "msg", "message", "text")
                 ) {
                     return OfflineCommand.WhatsAppSend(target, msg)
                 }

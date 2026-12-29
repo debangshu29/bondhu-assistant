@@ -129,30 +129,60 @@ object PhoneActions {
         }
     }
 
-    /** Searches & plays a song/video directly in YouTube (auto-taps first video if Auto-Tap Helper is ON!). */
+    /**
+     * Searches & auto-plays a song/video directly inside YouTube!
+     * 1. Tries Android's official `INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH` (auto-plays top video natively!).
+     * 2. Also arms BondhuAccessibilityService `YT_PLAY_FIRST` with a 1.4s load delay so even if YouTube
+     *    opens the search-results list, Bondhu automatically taps the first real video card!
+     */
     fun playOnYouTube(context: Context, query: String): String {
         val clean = query.trim().ifBlank { "music" }
         val helperOn = BondhuAccessibilityService.isEnabled(context)
+        val hasYouTube = context.packageManager.getLaunchIntentForPackage("com.google.android.youtube") != null
         if (helperOn) {
-            BondhuAccessibilityService.armGoal(PendingGoalType.YT_PLAY_FIRST, clean, timeoutMs = 15_000L)
+            BondhuAccessibilityService.armGoal(
+                type = PendingGoalType.YT_PLAY_FIRST,
+                payload = clean,
+                timeoutMs = 20_000L,
+                delayMs = 1_400L
+            )
         }
-        // Open exact YouTube search results inside YouTube app
+
+        // Strategy 1: Native YouTube search-and-play intent (auto-plays directly on supported YouTube versions!)
+        if (hasYouTube) {
+            try {
+                val playIntent = Intent(MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH).apply {
+                    setPackage("com.google.android.youtube")
+                    putExtra(SearchManager.QUERY, clean)
+                    putExtra(MediaStore.EXTRA_MEDIA_FOCUS, "vnd.android.cursor.item/*")
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                context.startActivity(playIntent)
+                return if (helperOn) {
+                    "YouTube-এ '$clean' খুঁজে চালাচ্ছি।"
+                } else {
+                    "YouTube-এ '$clean' চালিয়ে দিয়েছি। যদি সার্চ লিস্ট দেখায়, প্রথম ভিডিওতে ট্যাপ করুন (বা Auto-Tap Helper চালু করুন)।"
+                }
+            } catch (_: Exception) {
+                // Fall through to URL search intent
+            }
+        }
+
+        // Strategy 2: Open exact YouTube search results page inside YouTube app
         return try {
             val encoded = URLEncoder.encode(clean, "UTF-8")
             val ytIntent = Intent(
                 Intent.ACTION_VIEW,
                 Uri.parse("https://www.youtube.com/results?search_query=$encoded")
             ).apply {
-                if (context.packageManager.getLaunchIntentForPackage("com.google.android.youtube") != null) {
-                    setPackage("com.google.android.youtube")
-                }
+                if (hasYouTube) setPackage("com.google.android.youtube")
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             context.startActivity(ytIntent)
             if (helperOn) {
-                "YouTube-এ '$clean' খুঁজে চালাচ্ছি।"
+                "YouTube-এ '$clean' খুঁজে প্রথম ভিডিওটি চালাচ্ছি।"
             } else {
-                "YouTube-এ '$clean' খুঁজে দিয়েছি। প্রথম ভিডিওতে ট্যাপ করুন (অথবা Auto-Tap Helper চালু করুন)।"
+                "YouTube-এ '$clean' খুঁজে দিয়েছি। প্রথম ভিডিওতে ট্যাপ করুন — অথবা Family Setup-এ Auto-Tap Helper চালু করলে আমি নিজেই চালিয়ে দেব!"
             }
         } catch (_: Exception) {
             openAppByPackage(context, "com.google.android.youtube", "YouTube")

@@ -119,4 +119,27 @@ class OfflineIntentAndPhoneticTest {
         assertTrue(WavUtils.levelBars(1000.0, 260.0).contains("▮"))
         assertEquals("▁▁▁▁", WavUtils.levelBars(0.0, 260.0))
     }
+
+    @Test
+    fun repairsPhoneticWhisperSlipsAcrossCommands() {
+        // "call maa" misheard as "kolna" -> CallContactByName("na") -> phonetic matches "Maa" / "Ma"
+        val p1 = OfflineIntentMatcher.match("kolna") as OfflineCommand.CallContactByName
+        assertTrue(ContactsHelper.matchesName("Maa", p1.query))
+        assertTrue(ContactsHelper.matchesName("Ma", p1.query))
+
+        val p2 = OfflineIntentMatcher.match("kal rahul") as OfflineCommand.CallContactByName
+        assertTrue(ContactsHelper.matchesName("Rahul", p2.query))
+
+        val p3 = OfflineIntentMatcher.match("kholo utube plai bgmi") as OfflineCommand.PlayYouTube
+        assertEquals("BGMI", p3.query.uppercase())
+
+        val p4 = OfflineIntentMatcher.match("open you tube and play Karan Aujla music") as OfflineCommand.PlayYouTube
+        assertEquals("Karan Aujla music", p4.query)
+
+        val p5 = OfflineIntentMatcher.match("watsap msg Priya hello") as OfflineCommand.WhatsAppSend
+        assertTrue(ContactsHelper.matchesName("Priya", p5.query))
+        assertEquals("hello", p5.message)
+
+        assertEquals(OfflineCommand.OpenCamera, OfflineIntentMatcher.match("opan camra"))
+    }
 }
