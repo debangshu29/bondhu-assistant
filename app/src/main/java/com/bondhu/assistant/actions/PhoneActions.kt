@@ -146,6 +146,65 @@ object PhoneActions {
         }
     }
 
+    /**
+     * Dynamically searches ALL launchable apps installed on the phone (Zomato, Swiggy, Uber,
+     * Instagram, Chrome, Spotify, IRCTC, etc. — ZERO hardcoded package list!).
+     * Uses exact -> startsWith -> contains -> phonetic skeleton / 1-edit matching.
+     */
+    fun openAnyInstalledApp(context: Context, rawQuery: String): String {
+        val clean = rawQuery.trim()
+        if (clean.isBlank()) return "কোন অ্যাপটি খুলব?"
+        val qLow = clean.lowercase()
+        val qLat = if (BengaliPhonetic.containsBengali(qLow)) BengaliPhonetic.toLatin(qLow) else qLow
+        val qSkel = BengaliPhonetic.skeleton(qLat)
+
+        val pm = context.packageManager
+        val launcherIntent = Intent(Intent.ACTION_MAIN).apply {
+            addCategory(Intent.CATEGORY_LAUNCHER)
+        }
+        val apps = try {
+            pm.queryIntentActivities(launcherIntent, 0)
+        } catch (_: Exception) {
+            return "অ্যাপ লিস্ট পড়তে পারিনি।"
+        }
+
+        var bestPkg: String? = null
+        var bestLabel = ""
+        var bestScore = Int.MAX_VALUE
+
+        for (ri in apps) {
+            val pkg = ri.activityInfo?.packageName ?: continue
+            if (pkg == context.packageName) continue
+            val label = ri.loadLabel(pm)?.toString()?.trim().orEmpty()
+            if (label.isBlank()) continue
+            val lLow = label.lowercase()
+            val lSkel = BengaliPhonetic.skeleton(lLow)
+
+            val score = when {
+                lLow == qLow || lLow == qLat -> 0
+                lLow.startsWith(qLow) || (qLat.length >= 2 && lLow.startsWith(qLat)) -> 1
+                lLow.contains(qLow) || (qLat.length >= 3 && lLow.contains(qLat)) -> 2
+                qSkel.length >= 3 && lSkel == qSkel -> 3
+                qSkel.length >= 3 && lSkel.startsWith(qSkel) -> 4
+                qLat.length >= 4 && lLow.length >= 4 && BengaliPhonetic.editDistance(lLow, qLat) <= 1 -> 5
+                qLat.length >= 5 && lLow.split(" ").any { it.length >= 4 && BengaliPhonetic.editDistance(it, qLat) <= 1 } -> 6
+                else -> Int.MAX_VALUE
+            }
+            if (score < bestScore) {
+                bestScore = score
+                bestPkg = pkg
+                bestLabel = label
+                if (score == 0) break
+            }
+        }
+
+        return if (bestPkg != null) {
+            openAppByPackage(context, bestPkg, bestLabel)
+        } else {
+            "'$clean' অ্যাপটি এই ফোনে খুঁজে পাইনি।"
+        }
+    }
+
     fun openPhoneApp(context: Context): String {
         return try {
             val intent = Intent(Intent.ACTION_DIAL).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)

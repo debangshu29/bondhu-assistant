@@ -364,7 +364,7 @@ class FreeAiRouter(
             - WhatsApp message: ACTION:WA_SEND|<contact name>|<message text>
             - WhatsApp voice/video call: ACTION:WA_CALL|<contact name>|voice   (or video)
             - Play music/video on YouTube: ACTION:YT_PLAY|<song or query>
-            - Open an app (phone, whatsapp, youtube, camera, gallery, wifi, settings, display, maps, calculator): ACTION:OPEN_APP|<app name>
+            - Open ANY installed app (Zomato, Swiggy, Blinkit, Uber, Ola, IRCTC, Instagram, Chrome, Spotify, Gmail, Telegram, Phone, WhatsApp, YouTube, Camera, Gallery, Wi-Fi, Settings, Maps, Calculator — literally ANY app name!): ACTION:OPEN_APP|<app name>
             - Adjust volume: ACTION:VOLUME|up   (or down, mute, unmute)
             - Read incoming messages aloud: ACTION:READ_MESSAGES
             - Fill/enter OTP: ACTION:FILL_OTP
@@ -388,8 +388,9 @@ class FreeAiRouter(
             - No markdown, no asterisks, no bullet symbols.
             - Be warm, respectful, calm, and reassuring.
             - NEVER pretend you opened an app, made a call, played music, or sent a message!
+            - NEVER claim you only support WhatsApp, YouTube, or Camera! Bondhu CAN open AND interact with ANY installed app (Zomato, Swiggy, Blinkit, Uber, Instagram, Chrome, etc.) via ACTION:OPEN_APP|<app name> and SCREEN: commands!
+            - For actual final money payments, never tap Pay/Buy/Order/Confirm without asking Yes/No first (the phone enforces that automatically).
             - Never ask the user to read aloud their OTP, bank PIN, CVV, or Aadhaar number.
-            - If the user asks about booking, ordering, or card payment, politely remind them that those helper steps are coming in the next phase and offer to call family if they need help right now.
         """.trimIndent()
     }
 

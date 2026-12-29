@@ -16,6 +16,7 @@ sealed class OfflineCommand {
     data object OpenPhoneApp : OfflineCommand()
     data object OpenSettings : OfflineCommand()
     data class OpenApp(val packageName: String, val friendlyName: String) : OfflineCommand()
+    data class OpenAnyApp(val appName: String) : OfflineCommand()
     data class PlayYouTube(val query: String) : OfflineCommand()
     data class TapOrdinalItem(val ordinal: Int, val openYouTubeFirst: Boolean = false) : OfflineCommand()
     data class ScrollScreen(val direction: String) : OfflineCommand()
@@ -263,6 +264,29 @@ object OfflineIntentMatcher {
         if (hasAny(t, "remind me", "set reminder", "reminder", "রিমাইন্ডার দাও", "মনে করিয়ে দিও", "মনে করিয়ে দাও")) {
             val parsed = parseQuickReminder(raw)
             if (parsed != null) return parsed
+        }
+
+        // Dynamic catch-all: open ANY installed app on the phone ("open Zomato", "open Swiggy", "জোমাটো খোলো")
+        // Checked LAST so specific actions ("open a video", "open camera and take a photo", "open phone") win first!
+        val nonAppWords = setOf(
+            "a", "an", "the", "this", "that", "it", "my", "chat", "chats", "message", "messages",
+            "video", "videos", "photo", "photos", "link", "page", "menu", "tab", "profile",
+            "first", "second", "third", "fourth", "fifth", "last", "next", "previous", "top", "bottom",
+            "one", "item", "result", "post", "song", "music", "app", "here"
+        )
+        Regex("""(?i)^(?:please\s+)?(?:open|launch|start)\s+(?:the\s+)?(?:app\s+)?(.+?)(?:\s+app)?$""").find(raw)?.let { m ->
+            val candidate = m.groupValues[1].trim()
+            val words = candidate.lowercase(Locale.ROOT).split(Regex("\\s+")).filter { it.isNotBlank() }
+            if (candidate.length in 2..32 && words.size <= 3 && words.none { it in nonAppWords }) {
+                return OfflineCommand.OpenAnyApp(candidate)
+            }
+        }
+        Regex("""(?i)^(\S+(?:\s+\S+)?)\s+(?:open|খোলো|খুলো|খোল)$""").find(raw)?.let { m ->
+            val candidate = m.groupValues[1].trim()
+            val words = candidate.lowercase(Locale.ROOT).split(Regex("\\s+")).filter { it.isNotBlank() }
+            if (candidate.length in 2..32 && words.none { it in nonAppWords }) {
+                return OfflineCommand.OpenAnyApp(candidate)
+            }
         }
 
         return null

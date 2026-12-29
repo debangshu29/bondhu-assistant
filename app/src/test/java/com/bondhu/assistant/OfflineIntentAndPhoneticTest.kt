@@ -165,4 +165,23 @@ class OfflineIntentAndPhoneticTest {
         val vLast = OfflineIntentMatcher.match("open the last video") as OfflineCommand.TapOrdinalItem
         assertEquals(-1, vLast.ordinal)
     }
+
+    @Test
+    fun matchesOpeningAnyInstalledApp() {
+        val a1 = OfflineIntentMatcher.match("open zomato") as OfflineCommand.OpenAnyApp
+        assertEquals("zomato", a1.appName)
+
+        val a2 = OfflineIntentMatcher.match("open Swiggy app") as OfflineCommand.OpenAnyApp
+        assertEquals("Swiggy", a2.appName)
+
+        val a3 = OfflineIntentMatcher.match("launch Instagram") as OfflineCommand.OpenAnyApp
+        assertEquals("Instagram", a3.appName)
+
+        val a4 = OfflineIntentMatcher.match("জোমাটো খোলো") as OfflineCommand.OpenAnyApp
+        assertEquals("জোমাটো", a4.appName)
+
+        // Non-app phrases must NOT turn into OpenAnyApp
+        val notApp = OfflineIntentMatcher.match("open a video")
+        assertTrue(notApp is OfflineCommand.TapOrdinalItem)
+    }
 }

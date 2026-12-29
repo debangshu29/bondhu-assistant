@@ -657,6 +657,10 @@ class BondhuEngine(private val appContext: Context) {
                 logsStore.logActivity("Opened ${cmd.friendlyName}", "OFFLINE")
                 respond(PhoneActions.openAppByPackage(appContext, cmd.packageName, cmd.friendlyName))
             }
+            is OfflineCommand.OpenAnyApp -> {
+                logsStore.logActivity("Opened app: ${cmd.appName}", "OFFLINE")
+                respond(PhoneActions.openAnyInstalledApp(appContext, cmd.appName))
+            }
             is OfflineCommand.PlayYouTube -> {
                 logsStore.logActivity("Played on YouTube: ${cmd.query}", "OFFLINE")
                 respond(PhoneActions.playOnYouTube(appContext, cmd.query))
@@ -911,19 +915,19 @@ class BondhuEngine(private val appContext: Context) {
                 true
             }
             "OPEN_APP" -> {
-                val app = parts.getOrNull(1)?.trim()?.lowercase().orEmpty()
+                val app = parts.getOrNull(1)?.trim().orEmpty()
+                val low = app.lowercase()
+                if (low.isBlank()) return false
                 when {
-                    app.contains("phone") || app.contains("dialer") -> executeOfflineCommand(OfflineCommand.OpenPhoneApp, app)
-                    app.contains("whatsapp") -> executeOfflineCommand(OfflineCommand.OpenApp("com.whatsapp", "WhatsApp"), app)
-                    app.contains("youtube") -> executeOfflineCommand(OfflineCommand.OpenApp("com.google.android.youtube", "YouTube"), app)
-                    app.contains("camera") -> executeOfflineCommand(OfflineCommand.OpenCamera, app)
-                    app.contains("photo") || app.contains("gallery") -> executeOfflineCommand(OfflineCommand.OpenGallery, app)
-                    app.contains("wifi") -> executeOfflineCommand(OfflineCommand.OpenWifi, app)
-                    app.contains("display") || app.contains("text") || app.contains("font") -> executeOfflineCommand(OfflineCommand.OpenDisplayTextSize, app)
-                    app.contains("map") -> executeOfflineCommand(OfflineCommand.OpenApp("com.google.android.apps.maps", "Maps"), app)
-                    app.contains("calc") -> executeOfflineCommand(OfflineCommand.OpenApp("com.google.android.calculator", "Calculator"), app)
-                    app.contains("setting") -> executeOfflineCommand(OfflineCommand.OpenSettings, app)
-                    else -> return false
+                    low == "phone" || low == "dialer" -> executeOfflineCommand(OfflineCommand.OpenPhoneApp, low)
+                    low == "whatsapp" -> executeOfflineCommand(OfflineCommand.OpenApp("com.whatsapp", "WhatsApp"), low)
+                    low == "youtube" -> executeOfflineCommand(OfflineCommand.OpenApp("com.google.android.youtube", "YouTube"), low)
+                    low == "camera" -> executeOfflineCommand(OfflineCommand.OpenCamera, low)
+                    low == "photo" || low == "photos" || low == "gallery" -> executeOfflineCommand(OfflineCommand.OpenGallery, low)
+                    low == "wifi" || low == "wi-fi" -> executeOfflineCommand(OfflineCommand.OpenWifi, low)
+                    low == "display" || low.contains("text size") || low.contains("font size") -> executeOfflineCommand(OfflineCommand.OpenDisplayTextSize, low)
+                    low == "settings" || low == "setting" -> executeOfflineCommand(OfflineCommand.OpenSettings, low)
+                    else -> executeOfflineCommand(OfflineCommand.OpenAnyApp(app), app)
                 }
                 true
             }
