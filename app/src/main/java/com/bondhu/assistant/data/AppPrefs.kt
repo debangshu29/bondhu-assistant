@@ -36,7 +36,7 @@ class AppPrefs(context: Context) {
         set(value) = prefs.edit().putBoolean(KEY_BIOMETRIC_ENABLED, value).apply()
 
     var updateManifestUrl: String
-        get() = prefs.getString(KEY_UPDATE_URL, "") ?: ""
+        get() = prefs.getString(KEY_UPDATE_URL, DEFAULT_UPDATE_URL) ?: DEFAULT_UPDATE_URL
         set(value) = prefs.edit().putString(KEY_UPDATE_URL, value.trim()).apply()
 
     var emergencyContactName: String
@@ -64,6 +64,8 @@ class AppPrefs(context: Context) {
         private const val KEY_FLOATING_ENABLED = "floating_enabled"
         private const val KEY_BIOMETRIC_ENABLED = "biometric_enabled"
         private const val KEY_UPDATE_URL = "update_manifest_url"
+        const val DEFAULT_UPDATE_URL =
+            "https://raw.githubusercontent.com/debangshu29/bondhu-assistant/updates/update.json"
         private const val KEY_EMERGENCY_NAME = "emergency_name"
         private const val KEY_EMERGENCY_PHONE = "emergency_phone"
         private const val KEY_BUBBLE_X = "bubble_x"
