@@ -145,6 +145,7 @@ class VaultStore(context: Context) {
                     type = type,
                     enabled = obj.optBoolean("enabled", false),
                     apiKey = obj.optString("apiKey", ""),
+                    backupApiKey = obj.optString("backupApiKey", ""),
                     model = obj.optString("model", type.defaultModel).ifBlank { type.defaultModel }
                 )
             }
@@ -176,6 +177,7 @@ class VaultStore(context: Context) {
                     put("type", cfg.type.id)
                     put("enabled", cfg.enabled)
                     put("apiKey", cfg.apiKey.trim())
+                    put("backupApiKey", cfg.backupApiKey.trim())
                     put("model", cfg.model.trim().ifBlank { cfg.type.defaultModel })
                 }
             )

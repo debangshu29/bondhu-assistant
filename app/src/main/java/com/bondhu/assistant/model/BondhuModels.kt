@@ -128,6 +128,7 @@ data class AiProviderConfig(
     val type: AiProviderType,
     val enabled: Boolean,
     val apiKey: String,
+    val backupApiKey: String = "",
     val model: String
 )
 

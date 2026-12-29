@@ -70,6 +70,9 @@ class OfflineIntentAndPhoneticTest {
         assertEquals(OfflineCommand.FillOtp, OfflineIntentMatcher.match("ওটিপি বসাও"))
         assertEquals(OfflineCommand.CallNextFamily, OfflineIntentMatcher.match("call next"))
         assertEquals(OfflineCommand.ReadMessages, OfflineIntentMatcher.match("read my messages"))
+        // Camera MUST win over Photos/Gallery when both words appear!
+        assertEquals(OfflineCommand.OpenCamera, OfflineIntentMatcher.match("open camera and take a photo"))
+        assertEquals(OfflineCommand.OpenCamera, OfflineIntentMatcher.match("open the camera and take photos"))
     }
 
     @Test

@@ -16,7 +16,9 @@ import com.bondhu.assistant.actions.WhatsAppHelper
 import com.bondhu.assistant.ai.FreeAiRouter
 import com.bondhu.assistant.data.AppLogsStore
 import com.bondhu.assistant.data.AppPrefs
+import com.bondhu.assistant.data.UsageTracker
 import com.bondhu.assistant.data.VaultStore
+import com.bondhu.assistant.model.AiProviderType
 import com.bondhu.assistant.model.AssistantUiSnapshot
 import com.bondhu.assistant.model.BondhuState
 import com.bondhu.assistant.model.EmergencyContact
@@ -24,6 +26,7 @@ import com.bondhu.assistant.model.PendingConfirmation
 import com.bondhu.assistant.notifications.MessageInbox
 import com.bondhu.assistant.reminders.ReminderScheduler
 import com.bondhu.assistant.voice.BondhuSpeaker
+import com.bondhu.assistant.voice.GroqWhisperListener
 import com.bondhu.assistant.voice.SmartHybridListener
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -46,11 +49,13 @@ class BondhuEngine(private val appContext: Context) {
     val prefs = AppPrefs(appContext)
     val vaultStore = VaultStore(appContext)
     val logsStore = AppLogsStore(appContext)
-    val aiRouter = FreeAiRouter(prefs, vaultStore, logsStore)
+    val usageTracker = UsageTracker(appContext)
+    val aiRouter = FreeAiRouter(prefs, vaultStore, logsStore, usageTracker)
     val bnTranslator = LocalBnTranslator()
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val mainHandler = Handler(Looper.getMainLooper())
+    private var usingWhisperForSession = false
 
     private val _ui = MutableStateFlow(AssistantUiSnapshot(isFloatingActive = prefs.floatingEnabled))
     val ui: StateFlow<AssistantUiSnapshot> = _ui.asStateFlow()
@@ -166,6 +171,36 @@ class BondhuEngine(private val appContext: Context) {
         }
     }
 
+    private val whisperListener = GroqWhisperListener(
+        context = appContext,
+        prefs = prefs,
+        usageTracker = usageTracker,
+        logsStore = logsStore,
+        scope = scope,
+        onStatusText = { msg -> _ui.update { it.copy(heardText = msg) } },
+        onCountdown = { progress, secondsLeft ->
+            _ui.update { it.copy(countdownProgress = progress, countdownSecondsLeft = secondsLeft) }
+        },
+        onFinalText = { text ->
+            usingWhisperForSession = false
+            handleUserSpeech(text)
+        },
+        onFallbackNeeded = { _ ->
+            // Automatically fall back to Android's built-in mic without breaking the user's flow!
+            usingWhisperForSession = false
+            mainHandler.post {
+                if (_ui.value.state == BondhuState.LISTENING) {
+                    listener.startListening(if (_ui.value.pendingConfirmation != null) "bn-IN" else null)
+                }
+            }
+        }
+    )
+
+    private fun groqKeys(): List<String> {
+        val cfg = vaultStore.loadProviders().firstOrNull { it.type == AiProviderType.GROQ } ?: return emptyList()
+        return listOf(cfg.apiKey, cfg.backupApiKey).map { it.trim() }.filter { it.isNotBlank() }.distinct()
+    }
+
     fun startTalking(isFollowUp: Boolean = false, preferBengali: Boolean = false) {
         speaker.stop()
         expectFollowUpAfterSpeak = false
@@ -177,13 +212,25 @@ class BondhuEngine(private val appContext: Context) {
                 countdownSecondsLeft = 0
             )
         }
-        val localeOverride = if (preferBengali) "bn-IN" else null
-        listener.startListening(localeOverride)
+        val keys = groqKeys()
+        if (prefs.useGroqWhisper && !prefs.offlineOnlyMode && keys.isNotEmpty()) {
+            usingWhisperForSession = true
+            val hint = ContactsHelper.readNameHintsForWhisper(appContext, prefs, vaultStore)
+            whisperListener.start(keys, hint)
+        } else {
+            usingWhisperForSession = false
+            val localeOverride = if (preferBengali) "bn-IN" else null
+            listener.startListening(localeOverride)
+        }
     }
 
-    fun finishListeningNow() = listener.finishNow()
+    fun finishListeningNow() {
+        if (usingWhisperForSession) whisperListener.finishNow() else listener.finishNow()
+    }
 
     fun stopAll() {
+        usingWhisperForSession = false
+        whisperListener.cancel()
         listener.cancel()
         speaker.stop()
         activeTaskJob?.cancel()
@@ -435,6 +482,7 @@ class BondhuEngine(private val appContext: Context) {
                 }
                 FollowUpDecision.PARALLEL_QUICK -> {
                     if (offlineCmd != null) {
+                        usageTracker.recordOfflineSaved()
                         executeOfflineCommand(offlineCmd, trimmed)
                     }
                 }
@@ -651,6 +699,7 @@ class BondhuEngine(private val appContext: Context) {
     }
 
     fun shutdown() {
+        whisperListener.cancel()
         bnTranslator.close()
         listener.destroy()
         speaker.shutdown()

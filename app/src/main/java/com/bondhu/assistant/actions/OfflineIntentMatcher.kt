@@ -123,11 +123,12 @@ object OfflineIntentMatcher {
         if (hasAny(t, "text size", "font size", "bigger text", "brightness", "লেখা বড়", "টেক্সট বড়", "আলো বাড়াও", "ব্রাইটনেস", "display")) {
             return OfflineCommand.OpenDisplayTextSize
         }
+        // Camera MUST be checked BEFORE Gallery ("open camera and take photos" contains "photos"!)
+        if (hasAny(t, "camera", "take photo", "take a photo", "take photos", "selfie", "ছবি তুলব", "ছবি তোলো")) {
+            return OfflineCommand.OpenCamera
+        }
         if (hasAny(t, "open photo", "open photos", "open gallery", "show photo", "photos", "gallery", "picture", "ছবি দেখাও", "গ্যালারি")) {
             return OfflineCommand.OpenGallery
-        }
-        if (hasAny(t, "camera", "take photo", "ছবি তুলব")) {
-            return OfflineCommand.OpenCamera
         }
 
         // WhatsApp Video / Voice Call (BEFORE generic open whatsapp!)

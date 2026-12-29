@@ -117,6 +117,42 @@ object ContactsHelper {
         return exactMatch ?: fuzzyMatch
     }
 
+    /** Returns up to 18 contact first-names only (ZERO phone numbers!) to help Whisper spell names accurately. */
+    fun readNameHintsForWhisper(
+        context: Context,
+        prefs: AppPrefs,
+        vaultStore: VaultStore
+    ): String {
+        val names = linkedSetOf<String>()
+        vaultStore.loadEmergencyContacts(prefs.emergencyContactName, prefs.emergencyContactPhone)
+            .forEach { if (it.name.isNotBlank()) names.add(it.name.trim()) }
+        vaultStore.loadEntries()
+            .filter { it.category == "PHONE" || it.category == "FULL_NAME" }
+            .forEach { if (it.label.isNotBlank()) names.add(it.label.trim()) }
+
+        val hasPerm = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.READ_CONTACTS
+        ) == PackageManager.PERMISSION_GRANTED
+        if (hasPerm) {
+            try {
+                context.contentResolver.query(
+                    ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
+                    arrayOf(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME),
+                    null, null, null
+                )?.use { cursor ->
+                    while (cursor.moveToNext() && names.size < 18) {
+                        val n = cursor.getString(0)?.trim().orEmpty()
+                        if (n.length in 2..20) names.add(n)
+                    }
+                }
+            } catch (_: Exception) {
+            }
+        }
+        val base = "Bondhu, YouTube, WhatsApp, camera, music, Wi-Fi, volume, yes, no, হ্যাঁ, না"
+        return if (names.isEmpty()) base else "$base, ${names.joinToString(", ")}"
+    }
+
     /** Formats a phone number for WhatsApp `api.whatsapp.com/send?phone=...` (defaults India +91 for 10 digits). */
     fun toWhatsAppDigits(rawPhone: String): String {
         val digits = rawPhone.filter { it.isDigit() }

@@ -300,6 +300,7 @@ private fun GeneralSettingsTab(
     var offlineOnly by remember { mutableStateOf(engine.prefs.offlineOnlyMode) }
     var autoFollowUp by remember { mutableStateOf(engine.prefs.autoListenFollowUp) }
     var autoAnnounce by remember { mutableStateOf(engine.prefs.autoAnnounceMessages) }
+    var useGroqWhisper by remember { mutableStateOf(engine.prefs.useGroqWhisper) }
     var biometricEnabled by remember { mutableStateOf(engine.prefs.biometricEnabled) }
     var emergencyName by remember { mutableStateOf(engine.prefs.emergencyContactName) }
     var emergencyPhone by remember { mutableStateOf(engine.prefs.emergencyContactPhone) }
@@ -338,6 +339,28 @@ private fun GeneralSettingsTab(
             ) {
                 Text("Download Offline BN→EN Pack (~30 MB)")
             }
+        }
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text("Groq Whisper HD Ears", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    "Uses whisper-large-v3-turbo for much better Banglish & name hearing (falls back offline automatically).",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = BondhuColors.MutedInk
+                )
+            }
+            Switch(
+                checked = useGroqWhisper,
+                onCheckedChange = {
+                    useGroqWhisper = it
+                    engine.prefs.useGroqWhisper = it
+                },
+                colors = SwitchDefaults.colors(checkedTrackColor = BondhuColors.CalmTeal)
+            )
         }
     }
 
@@ -724,6 +747,30 @@ private fun FreeAiTab(engine: BondhuEngine) {
     val scope = rememberCoroutineScope()
     var providers by remember { mutableStateOf(engine.vaultStore.loadProviders()) }
     var statusMap by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    var usage by remember { mutableStateOf(engine.usageTracker.snapshot()) }
+
+    SectionCard("Today's Usage & Limit Tracker (${usage.dateKey})") {
+        val minUsed = "%.1f".format(usage.whisperSeconds / 60f)
+        val pctCalls = (usage.whisperCalls.coerceAtMost(100))
+        Text("• Groq Whisper voice: ${usage.whisperCalls} / 100 calls (${"%.1f".format(usage.whisperSeconds)}s = $minUsed min / 120 min)", style = MaterialTheme.typography.bodyMedium)
+        LinearProgressIndicator(progress = { (pctCalls / 100f).coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth(), color = BondhuColors.CalmTeal)
+        Text("• Groq Chat: ${usage.groqChatCalls} / 1,000 calls", style = MaterialTheme.typography.bodyMedium)
+        Text("• Gemini Chat: ${usage.geminiCalls} calls today (rotates 8 models)", style = MaterialTheme.typography.bodyMedium)
+        Text("• OpenRouter: ${usage.openRouterCalls} / 50 calls", style = MaterialTheme.typography.bodyMedium)
+        Text("• Offline commands saved: ${usage.offlineSavedCalls} (₹0, 0 limits used!)", style = MaterialTheme.typography.bodyMedium, color = BondhuColors.LeafGreen)
+        Text(
+            "Tip: At ~6s per voice command, 1 free Groq key ≈ 10 min of commands/day. Add a 2nd account's Backup Key below to double it!",
+            style = MaterialTheme.typography.labelMedium,
+            color = BondhuColors.MutedInk
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = { usage = engine.usageTracker.snapshot() }) { Text("Refresh") }
+            TextButton(onClick = {
+                engine.usageTracker.resetToday()
+                usage = engine.usageTracker.snapshot()
+            }) { Text("Reset Counter") }
+        }
+    }
 
     Card(
         shape = RoundedCornerShape(18.dp),
@@ -778,7 +825,20 @@ private fun FreeAiTab(engine: BondhuEngine) {
                     providers = updated
                     engine.vaultStore.saveProviders(updated)
                 },
-                label = { Text("Free API Key") },
+                label = { Text("Primary Free API Key (#1)") },
+                visualTransformation = PasswordVisualTransformation(),
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+            OutlinedTextField(
+                value = cfg.backupApiKey,
+                onValueChange = { key ->
+                    val updated = providers.toMutableList()
+                    updated[index] = cfg.copy(backupApiKey = key)
+                    providers = updated
+                    engine.vaultStore.saveProviders(updated)
+                },
+                label = { Text("Backup API Key (#2 — 2nd account, optional)") },
                 visualTransformation = PasswordVisualTransformation(),
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()

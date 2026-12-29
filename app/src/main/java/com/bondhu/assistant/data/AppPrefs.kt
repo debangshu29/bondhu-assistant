@@ -44,6 +44,11 @@ class AppPrefs(context: Context) {
         get() = prefs.getBoolean(KEY_AUTO_ANNOUNCE, false)
         set(value) = prefs.edit().putBoolean(KEY_AUTO_ANNOUNCE, value).apply()
 
+    // v0.7.0: Use Groq whisper-large-v3-turbo when a Groq key is configured (huge Banglish/name accuracy!)
+    var useGroqWhisper: Boolean
+        get() = prefs.getBoolean(KEY_USE_GROQ_WHISPER, true)
+        set(value) = prefs.edit().putBoolean(KEY_USE_GROQ_WHISPER, value).apply()
+
     var emergencyContactName: String
         get() = prefs.getString(KEY_EMERGENCY_NAME, "Family") ?: "Family"
         set(value) = prefs.edit().putString(KEY_EMERGENCY_NAME, value).apply()
@@ -70,6 +75,7 @@ class AppPrefs(context: Context) {
         private const val KEY_BIOMETRIC_ENABLED = "biometric_enabled"
         private const val KEY_UPDATE_URL = "update_manifest_url"
         private const val KEY_AUTO_ANNOUNCE = "auto_announce_messages"
+        private const val KEY_USE_GROQ_WHISPER = "use_groq_whisper"
         const val DEFAULT_UPDATE_URL =
             "https://raw.githubusercontent.com/debangshu29/bondhu-assistant/updates/update.json"
         private const val KEY_EMERGENCY_NAME = "emergency_name"

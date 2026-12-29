@@ -2,6 +2,7 @@ package com.bondhu.assistant.ai
 
 import com.bondhu.assistant.data.AppLogsStore
 import com.bondhu.assistant.data.AppPrefs
+import com.bondhu.assistant.data.UsageTracker
 import com.bondhu.assistant.data.VaultStore
 import com.bondhu.assistant.model.AiProviderConfig
 import com.bondhu.assistant.model.AiProviderType
@@ -33,7 +34,8 @@ data class AiReplyResult(
 class FreeAiRouter(
     private val prefs: AppPrefs,
     private val vaultStore: VaultStore,
-    private val logsStore: AppLogsStore
+    private val logsStore: AppLogsStore,
+    private val usageTracker: UsageTracker
 ) {
     // Tracks models that recently hit rate limit (HTTP 429) so Bondhu skips straight to the next backup fast
     private val cooldownUntilMs = mutableMapOf<String, Long>()
@@ -90,44 +92,52 @@ class FreeAiRouter(
             }
 
             for ((idx, cfg) in providers.withIndex()) {
+                val keys = listOf(cfg.apiKey, cfg.backupApiKey)
+                    .map { it.trim() }
+                    .filter { it.isNotBlank() }
+                    .distinct()
                 val modelCandidates = (listOf(cfg.model.ifBlank { cfg.type.defaultModel }) + cfg.type.fallbackModels)
                     .map { it.trim() }
                     .filter { it.isNotBlank() }
                     .distinct()
 
-                for ((mIdx, modelName) in modelCandidates.withIndex()) {
-                    if (isOnCooldown(cfg.type.id, modelName)) continue
+                for ((kIdx, activeKey) in keys.withIndex()) {
+                    for ((mIdx, modelName) in modelCandidates.withIndex()) {
+                        val slotId = "${cfg.type.id}_k${kIdx + 1}"
+                        if (isOnCooldown(slotId, modelName)) continue
 
-                    val effectiveCfg = cfg.copy(model = modelName)
-                    val (replyText, statusCode) = callProviderWithCode(effectiveCfg, systemPrompt, combinedUser)
-                    if (replyText != null) {
-                        val cleanReply = PrivacyGatekeeper.restoreLocalDisplay(
-                            replyText.trim(),
-                            sanitized.placeholderMap
-                        )
-                        logsStore.logNetworkAudit(
-                            provider = cfg.type.displayName,
-                            model = modelName,
-                            sanitizedPayload = combinedUser,
-                            redactionCount = sanitized.redactionCount,
-                            status = if (idx == 0 && mIdx == 0) "OK" else "FALLBACK"
-                        )
-                        return@withContext AiReplyResult(
-                            text = cleanReply,
-                            providerUsed = "${cfg.type.displayName} • $modelName",
-                            success = true
-                        )
-                    } else {
-                        if (statusCode == 429) {
-                            markCooldown(cfg.type.id, modelName)
+                        val effectiveCfg = cfg.copy(apiKey = activeKey, model = modelName)
+                        val (replyText, statusCode) = callProviderWithCode(effectiveCfg, systemPrompt, combinedUser)
+                        if (replyText != null) {
+                            usageTracker.recordChatCall(cfg.type.id)
+                            val cleanReply = PrivacyGatekeeper.restoreLocalDisplay(
+                                replyText.trim(),
+                                sanitized.placeholderMap
+                            )
+                            logsStore.logNetworkAudit(
+                                provider = "${cfg.type.displayName} (Key #${kIdx + 1})",
+                                model = modelName,
+                                sanitizedPayload = combinedUser,
+                                redactionCount = sanitized.redactionCount,
+                                status = if (idx == 0 && kIdx == 0 && mIdx == 0) "OK" else "FALLBACK"
+                            )
+                            return@withContext AiReplyResult(
+                                text = cleanReply,
+                                providerUsed = "${cfg.type.displayName} • $modelName",
+                                success = true
+                            )
+                        } else {
+                            if (statusCode == 429) {
+                                markCooldown(slotId, modelName)
+                            }
+                            logsStore.logNetworkAudit(
+                                provider = "${cfg.type.displayName} (Key #${kIdx + 1})",
+                                model = modelName,
+                                sanitizedPayload = combinedUser,
+                                redactionCount = sanitized.redactionCount,
+                                status = if (statusCode == 429) "LIMIT_429" else "ERROR"
+                            )
                         }
-                        logsStore.logNetworkAudit(
-                            provider = cfg.type.displayName,
-                            model = modelName,
-                            sanitizedPayload = combinedUser,
-                            redactionCount = sanitized.redactionCount,
-                            status = if (statusCode == 429) "LIMIT_429" else "ERROR"
-                        )
                     }
                 }
             }
