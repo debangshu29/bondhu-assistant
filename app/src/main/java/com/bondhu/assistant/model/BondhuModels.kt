@@ -86,7 +86,7 @@ enum class AiProviderType(
 ) {
     GEMINI(
         id = "gemini",
-        displayName = "Gemini (6 Free Backups)",
+        displayName = "Gemini (8 Free Models)",
         defaultModel = "gemini-3.8-flash",
         fallbackModels = listOf(
             "gemini-3.8-flash",
@@ -94,17 +94,19 @@ enum class AiProviderType(
             "gemini-3.5-flash-lite",
             "gemini-3.1-flash-lite",
             "gemini-4-hydrogen",
+            "gemini-helium",
+            "gemini-2.5-flash-lite",
             "gemini-2.5-flash"
         ),
-        keyHint = "1 free key tries 6 models in priority order",
+        keyHint = "1 free key rotates across all 8 free Gemini models",
         signupUrl = "https://aistudio.google.com/apikey"
     ),
     GROQ(
         id = "groq",
-        displayName = "Groq (Free Tier)",
-        defaultModel = "openai/gpt-oss-20b",
-        fallbackModels = listOf("qwen/qwen3.8-27b", "openai/gpt-oss-120b"),
-        keyHint = "Optional backup — no card required",
+        displayName = "Groq (~1,000/day Free!)",
+        defaultModel = "openai/gpt-oss-120b",
+        fallbackModels = listOf("openai/gpt-oss-120b", "openai/gpt-oss-20b", "qwen/qwen3.8-27b"),
+        keyHint = "Biggest free daily limit — no card required",
         signupUrl = "https://console.groq.com/keys"
     ),
     OPENROUTER(
@@ -167,17 +169,30 @@ data class NetworkAuditItem(
 
 data class PendingConfirmation(
     val promptText: String,
-    val onYesAction: String, // e.g. "CALL_EMERGENCY", "OPEN_APP:<pkg>", "SET_REMINDER:..."
+    val onYesAction: String, // e.g. "CALL_EMERGENCY", "DIAL_CONTACT:name|phone", "WA_SEND:name|phone|text", "WA_CALL:name|phone|video"
     val label: String
+)
+
+data class IncomingMessageItem(
+    val id: String,
+    val appName: String,       // "WhatsApp" or "SMS"
+    val packageName: String,
+    val sender: String,
+    val text: String,
+    val timestampMs: Long,
+    val isSensitiveOtpOrBank: Boolean = false,
+    val isRead: Boolean = false,
+    val notificationKey: String = ""
 )
 
 data class AssistantUiSnapshot(
     val state: BondhuState = BondhuState.IDLE,
     val heardText: String = "",
     val replyText: String = "নমস্কার! আমি বন্ধু। Talk করতে আমার গায়ে ট্যাপ করুন।",
-    val countdownProgress: Float = 0f, // 0..1 while Smart Hybrid auto-send ring counts down
+    val countdownProgress: Float = 0f,
     val countdownSecondsLeft: Int = 0,
     val activeTaskSummary: String = "",
     val pendingConfirmation: PendingConfirmation? = null,
-    val isFloatingActive: Boolean = false
+    val isFloatingActive: Boolean = false,
+    val unreadMessageCount: Int = 0
 )

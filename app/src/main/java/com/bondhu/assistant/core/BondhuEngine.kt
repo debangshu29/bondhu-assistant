@@ -3,9 +3,11 @@ package com.bondhu.assistant.core
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
+import com.bondhu.assistant.actions.ContactsHelper
 import com.bondhu.assistant.actions.OfflineCommand
 import com.bondhu.assistant.actions.OfflineIntentMatcher
 import com.bondhu.assistant.actions.PhoneActions
+import com.bondhu.assistant.actions.WhatsAppHelper
 import com.bondhu.assistant.ai.FreeAiRouter
 import com.bondhu.assistant.data.AppLogsStore
 import com.bondhu.assistant.data.AppPrefs
@@ -13,6 +15,7 @@ import com.bondhu.assistant.data.VaultStore
 import com.bondhu.assistant.model.AssistantUiSnapshot
 import com.bondhu.assistant.model.BondhuState
 import com.bondhu.assistant.model.PendingConfirmation
+import com.bondhu.assistant.notifications.MessageInbox
 import com.bondhu.assistant.reminders.ReminderScheduler
 import com.bondhu.assistant.voice.BondhuSpeaker
 import com.bondhu.assistant.voice.SmartHybridListener
@@ -23,12 +26,14 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 /**
  * Shared singleton brain used by BOTH the Home Screen and the Floating Bondhu Character.
- * Ensures zero duplicated speech engines and ultra-low RAM usage on 4 GB devices.
+ * Phase 2 adds: calls by name, offline WhatsApp/SMS reading aloud, WhatsApp calls/messages
+ * with mandatory Yes/No read-back, and Learning Mode navigation.
  */
 class BondhuEngine(private val appContext: Context) {
     val prefs = AppPrefs(appContext)
@@ -42,9 +47,31 @@ class BondhuEngine(private val appContext: Context) {
     private val _ui = MutableStateFlow(AssistantUiSnapshot(isFloatingActive = prefs.floatingEnabled))
     val ui: StateFlow<AssistantUiSnapshot> = _ui.asStateFlow()
 
+    var onOpenLearningRequested: (() -> Unit)? = null
+    var onOpenMessagesRequested: (() -> Unit)? = null
+
     private var activeTaskJob: Job? = null
     private var activeContextText: String = ""
     private var expectFollowUpAfterSpeak: Boolean = false
+
+    init {
+        // Keep unread message badge synced on Home Screen
+        scope.launch {
+            MessageInbox.messages.collectLatest { list ->
+                _ui.update { it.copy(unreadMessageCount = list.count { m -> !m.isRead }) }
+            }
+        }
+        // Optional auto-announce of incoming safe messages (never OTP/bank!)
+        MessageInbox.onNewSafeMessage = { item ->
+            mainHandler.post {
+                if (prefs.autoAnnounceMessages && _ui.value.state == BondhuState.IDLE) {
+                    val announce = "${item.sender} sent a ${item.appName} message: ${item.text.take(180)}"
+                    logsStore.logActivity("Auto-read ${item.appName} from ${item.sender}", "OFFLINE")
+                    respond(announce, openFollowUp = false)
+                }
+            }
+        }
+    }
 
     private val speaker = BondhuSpeaker(
         context = appContext,
@@ -105,12 +132,10 @@ class BondhuEngine(private val appContext: Context) {
         }
     )
 
-    /** User tapped the cute Bondhu character (or big Talk button). */
     fun onBondhuTapped() {
         when (_ui.value.state) {
             BondhuState.LISTENING -> finishListeningNow()
             BondhuState.SPEAKING -> {
-                // Natural barge-in: tap while speaking stops voice & listens immediately
                 speaker.stop()
                 startTalking()
             }
@@ -158,51 +183,111 @@ class BondhuEngine(private val appContext: Context) {
     fun confirmPendingYes() {
         val pending = _ui.value.pendingConfirmation ?: return
         _ui.update { it.copy(pendingConfirmation = null, state = BondhuState.WORKING) }
+        val action = pending.onYesAction
         when {
-            pending.onYesAction == "CALL_EMERGENCY" -> {
+            action == "CALL_EMERGENCY" -> {
                 val reply = PhoneActions.dialPhone(
                     appContext,
                     prefs.emergencyContactPhone,
                     prefs.emergencyContactName
                 )
                 logsStore.logActivity("Called ${prefs.emergencyContactName}", "FAMILY")
-                respond(reply, openFollowUp = false)
+                respond(reply)
             }
-            else -> {
-                respond("Done!", openFollowUp = false)
+            action.startsWith("DIAL_CONTACT:") -> {
+                val parts = action.removePrefix("DIAL_CONTACT:").split("|", limit = 2)
+                val name = parts.getOrNull(0).orEmpty()
+                val phone = parts.getOrNull(1).orEmpty()
+                val reply = PhoneActions.dialPhone(appContext, phone, name)
+                logsStore.logActivity("Called $name", "OFFLINE")
+                respond(reply)
             }
+            action.startsWith("WA_CALL:") -> {
+                val parts = action.removePrefix("WA_CALL:").split("|", limit = 3)
+                val name = parts.getOrNull(0).orEmpty()
+                val phone = parts.getOrNull(1).orEmpty()
+                val isVideo = parts.getOrNull(2) == "true"
+                val reply = WhatsAppHelper.startCall(appContext, name, phone, isVideo)
+                logsStore.logActivity("WhatsApp ${if (isVideo) "video" else "voice"} call to $name", "WHATSAPP")
+                respond(reply)
+            }
+            action.startsWith("WA_SEND:") -> {
+                val parts = action.removePrefix("WA_SEND:").split("|", limit = 3)
+                val name = parts.getOrNull(0).orEmpty()
+                val phone = parts.getOrNull(1).orEmpty()
+                val text = parts.getOrNull(2).orEmpty()
+                val reply = WhatsAppHelper.sendMessage(appContext, name, phone, text)
+                logsStore.logActivity("Sent WhatsApp message to $name", "WHATSAPP")
+                respond(reply)
+            }
+            else -> respond("Done!")
         }
     }
 
     fun confirmPendingNo() {
         _ui.update { it.copy(pendingConfirmation = null) }
         logsStore.logActivity("User declined confirmation", "OFFLINE")
-        respond("ঠিক আছে, বাতিল করেছি। (Okay, cancelled.)", openFollowUp = false)
+        respond("ঠিক আছে, বাতিল করেছি। (Okay, cancelled.)")
     }
 
     fun triggerHelpCallFamily() {
         val name = prefs.emergencyContactName
         val phone = prefs.emergencyContactPhone
         if (phone.isBlank()) {
-            respond(
-                "Family Setup-এ আগে $name-এর ফোন নম্বর যোগ করে দিন।",
-                openFollowUp = false
-            )
+            respond("Family Setup-এ আগে $name-এর ফোন নম্বর যোগ করে দিন।")
             return
         }
-        val prompt = "$name-কে ফোন করার স্ক্রিন খুলব? Yes বা No বলুন।"
-        _ui.update {
-            it.copy(
-                state = BondhuState.CONFIRMING,
-                replyText = prompt,
-                pendingConfirmation = PendingConfirmation(
-                    promptText = prompt,
-                    onYesAction = "CALL_EMERGENCY",
-                    label = "Call $name"
-                )
-            )
+        askConfirm(
+            prompt = "$name-কে ফোন করার স্ক্রিন খুলব? Yes বা No বলুন।",
+            action = "CALL_EMERGENCY",
+            label = "Call $name"
+        )
+    }
+
+    fun queueWhatsAppReply(senderName: String, replyText: String) {
+        val contact = ContactsHelper.findByName(appContext, senderName, prefs, vaultStore)
+        val phone = contact?.phoneNumber.orEmpty()
+        askConfirm(
+            prompt = "$senderName-কে WhatsApp-এ লিখব: \"$replyText\"। পাঠাব? Yes বা No বলুন।",
+            action = "WA_SEND:$senderName|$phone|$replyText",
+            label = "Send to $senderName"
+        )
+    }
+
+    fun readUnreadMessagesAloud() {
+        val safeUnread = MessageInbox.unreadSafeMessages()
+        val sensitiveCount = MessageInbox.messages.value.count { !it.isRead && it.isSensitiveOtpOrBank }
+        if (safeUnread.isEmpty() && sensitiveCount == 0) {
+            respond("কোনো নতুন মেসেজ নেই। (No new messages.)")
+            return
         }
-        speaker.speak(prompt)
+        val parts = mutableListOf<String>()
+        safeUnread.take(3).forEach { msg ->
+            parts.add("${msg.sender} sent a ${msg.appName} message: ${msg.text.take(160)}")
+            MessageInbox.markRead(msg.id)
+        }
+        if (sensitiveCount > 0) {
+            parts.add("$sensitiveCount OTP or bank message was kept private and not read aloud.")
+        }
+        logsStore.logActivity("Read ${safeUnread.size.coerceAtMost(3)} message(s) aloud", "OFFLINE")
+        respond(parts.joinToString(". "))
+    }
+
+    fun readSingleMessage(sender: String, appName: String, text: String, isSensitive: Boolean, id: String) {
+        MessageInbox.markRead(id)
+        if (isSensitive) {
+            respond("এই মেসেজে OTP বা ব্যাংকের তথ্য আছে — নিরাপত্তার জন্য জোরে পড়ছি না।")
+        } else {
+            respond("$sender sent a $appName message: ${text.take(220)}")
+        }
+    }
+
+    fun speakText(text: String) {
+        respond(text)
+    }
+
+    fun speakReminderTest(title: String) {
+        respond("এখন $title-এর সময় হয়েছে।")
     }
 
     fun setFloatingActive(active: Boolean) {
@@ -210,16 +295,25 @@ class BondhuEngine(private val appContext: Context) {
         _ui.update { it.copy(isFloatingActive = active) }
     }
 
-    fun speakReminderTest(title: String) {
-        respond("এখন $title-এর সময় হয়েছে।", openFollowUp = false)
+    private fun askConfirm(prompt: String, action: String, label: String) {
+        _ui.update {
+            it.copy(
+                state = BondhuState.CONFIRMING,
+                replyText = prompt,
+                pendingConfirmation = PendingConfirmation(
+                    promptText = prompt,
+                    onYesAction = action,
+                    label = label
+                )
+            )
+        }
+        speaker.speak(prompt)
     }
 
-    /** Handles finalized text from voice (or typed input) through the Context Coordinator. */
     fun handleUserSpeech(text: String) {
         val trimmed = text.trim()
         if (trimmed.isEmpty()) return
 
-        // Handle pending Yes/No confirmation first
         if (_ui.value.pendingConfirmation != null) {
             val low = trimmed.lowercase()
             when {
@@ -249,13 +343,11 @@ class BondhuEngine(private val appContext: Context) {
                 speaker.speak("ঠিক আছে, থেমে গেছি।")
             }
             FollowUpDecision.PARALLEL_QUICK -> {
-                // Execute quick offline task immediately without losing any active AI thought
                 if (offlineCmd != null) {
                     executeOfflineCommand(offlineCmd, trimmed)
                 }
             }
             FollowUpDecision.MERGE_CONTEXT -> {
-                // Cancel previous in-flight AI call and merge both thoughts into one complete prompt
                 activeTaskJob?.cancel()
                 val merged = if (activeContextText.isNotBlank()) {
                     "$activeContextText. $trimmed"
@@ -320,6 +412,48 @@ class BondhuEngine(private val appContext: Context) {
                 respond(reply)
             }
             OfflineCommand.CallFamily -> triggerHelpCallFamily()
+            is OfflineCommand.CallContactByName -> {
+                val contact = ContactsHelper.findByName(appContext, cmd.query, prefs, vaultStore)
+                if (contact == null) {
+                    respond("ফোনবুকে '${cmd.query}' খুঁজে পাইনি। Contacts permission চালু আছে কি দেখুন।")
+                } else {
+                    askConfirm(
+                        prompt = "${contact.displayName}-কে ফোন করব? Yes বা No বলুন।",
+                        action = "DIAL_CONTACT:${contact.displayName}|${contact.phoneNumber}",
+                        label = "Call ${contact.displayName}"
+                    )
+                }
+            }
+            is OfflineCommand.WhatsAppCall -> {
+                val contact = ContactsHelper.findByName(appContext, cmd.query, prefs, vaultStore)
+                if (contact == null) {
+                    respond("ফোনবুকে '${cmd.query}' খুঁজে পাইনি।")
+                } else {
+                    val kind = if (cmd.isVideo) "video call" else "voice call"
+                    askConfirm(
+                        prompt = "${contact.displayName}-কে WhatsApp $kind করব? Yes বা No বলুন।",
+                        action = "WA_CALL:${contact.displayName}|${contact.phoneNumber}|${cmd.isVideo}",
+                        label = "WhatsApp $kind"
+                    )
+                }
+            }
+            is OfflineCommand.WhatsAppSend -> {
+                val contact = ContactsHelper.findByName(appContext, cmd.query, prefs, vaultStore)
+                if (contact == null) {
+                    respond("ফোনবুকে '${cmd.query}' খুঁজে পাইনি।")
+                } else {
+                    askConfirm(
+                        prompt = "${contact.displayName}-কে WhatsApp-এ লিখব: \"${cmd.message}\"। পাঠাব? Yes বা No বলুন।",
+                        action = "WA_SEND:${contact.displayName}|${contact.phoneNumber}|${cmd.message}",
+                        label = "Send to ${contact.displayName}"
+                    )
+                }
+            }
+            OfflineCommand.ReadMessages -> readUnreadMessagesAloud()
+            OfflineCommand.OpenLearning -> {
+                onOpenLearningRequested?.invoke()
+                respond("চলুন, ধাপে ধাপে শিখি! (Let's learn step by step!)")
+            }
             OfflineCommand.ListReminders -> {
                 val list = logsStore.loadReminders().filter { it.enabled }
                 val reply = if (list.isEmpty()) {

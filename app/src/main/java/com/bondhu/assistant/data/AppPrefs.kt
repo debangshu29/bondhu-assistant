@@ -39,6 +39,11 @@ class AppPrefs(context: Context) {
         get() = prefs.getString(KEY_UPDATE_URL, DEFAULT_UPDATE_URL) ?: DEFAULT_UPDATE_URL
         set(value) = prefs.edit().putString(KEY_UPDATE_URL, value.trim()).apply()
 
+    // Phase 2: Default false = "Read only when I ask"
+    var autoAnnounceMessages: Boolean
+        get() = prefs.getBoolean(KEY_AUTO_ANNOUNCE, false)
+        set(value) = prefs.edit().putBoolean(KEY_AUTO_ANNOUNCE, value).apply()
+
     var emergencyContactName: String
         get() = prefs.getString(KEY_EMERGENCY_NAME, "Family") ?: "Family"
         set(value) = prefs.edit().putString(KEY_EMERGENCY_NAME, value).apply()
@@ -48,7 +53,7 @@ class AppPrefs(context: Context) {
         set(value) = prefs.edit().putString(KEY_EMERGENCY_PHONE, value).apply()
 
     var bubbleX: Int
-        get() = prefs.getInt(KEY_BUBBLE_X, 24)
+        get() = prefs.getInt(KEY_BUBBLE_X, -1)
         set(value) = prefs.edit().putInt(KEY_BUBBLE_X, value).apply()
 
     var bubbleY: Int
@@ -64,6 +69,7 @@ class AppPrefs(context: Context) {
         private const val KEY_FLOATING_ENABLED = "floating_enabled"
         private const val KEY_BIOMETRIC_ENABLED = "biometric_enabled"
         private const val KEY_UPDATE_URL = "update_manifest_url"
+        private const val KEY_AUTO_ANNOUNCE = "auto_announce_messages"
         const val DEFAULT_UPDATE_URL =
             "https://raw.githubusercontent.com/debangshu29/bondhu-assistant/updates/update.json"
         private const val KEY_EMERGENCY_NAME = "emergency_name"

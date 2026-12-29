@@ -64,9 +64,11 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.fragment.app.FragmentActivity
+import com.bondhu.assistant.accessibility.BondhuAccessibilityService
 import com.bondhu.assistant.core.BondhuEngine
 import com.bondhu.assistant.model.LanguagePref
 import com.bondhu.assistant.model.ListeningMode
+import com.bondhu.assistant.notifications.BondhuNotificationListener
 import com.bondhu.assistant.security.BiometricHelper
 import com.bondhu.assistant.ui.theme.BondhuColors
 import com.bondhu.assistant.update.BondhuUpdater
@@ -283,6 +285,7 @@ private fun GeneralSettingsTab(
     var speed by remember { mutableFloatStateOf(engine.prefs.speechRate) }
     var offlineOnly by remember { mutableStateOf(engine.prefs.offlineOnlyMode) }
     var autoFollowUp by remember { mutableStateOf(engine.prefs.autoListenFollowUp) }
+    var autoAnnounce by remember { mutableStateOf(engine.prefs.autoAnnounceMessages) }
     var biometricEnabled by remember { mutableStateOf(engine.prefs.biometricEnabled) }
     var emergencyName by remember { mutableStateOf(engine.prefs.emergencyContactName) }
     var emergencyPhone by remember { mutableStateOf(engine.prefs.emergencyContactPhone) }
@@ -486,6 +489,50 @@ private fun GeneralSettingsTab(
         }
     }
 
+    SectionCard("Phase 2: Calls, Messages & WhatsApp") {
+        val notifOn = BondhuNotificationListener.isEnabled(context)
+        val helperOn = BondhuAccessibilityService.isEnabled(context)
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text("Auto-announce new messages", style = MaterialTheme.typography.titleMedium)
+                Text("OFF = Read only when asked (recommended). OTP/bank alerts are always skipped.", style = MaterialTheme.typography.labelMedium, color = BondhuColors.MutedInk)
+            }
+            Switch(
+                checked = autoAnnounce,
+                onCheckedChange = {
+                    autoAnnounce = it
+                    engine.prefs.autoAnnounceMessages = it
+                },
+                colors = SwitchDefaults.colors(checkedTrackColor = BondhuColors.CalmTeal)
+            )
+        }
+        OutlinedButton(
+            onClick = {
+                context.startActivity(Intent("android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS"))
+            },
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text(if (notifOn) "Message Reader: ON ✓" else "Enable Offline Message Reader")
+        }
+        OutlinedButton(
+            onClick = {
+                context.startActivity(Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS))
+            },
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text(if (helperOn) "WhatsApp Auto-Tap Helper: ON ✓" else "Optional: WhatsApp Auto-Tap Helper")
+        }
+        Text(
+            "Accessibility helper is strictly limited to WhatsApp and only runs for 12s after you confirm Yes.",
+            style = MaterialTheme.typography.labelMedium,
+            color = BondhuColors.MutedInk
+        )
+    }
+
     SectionCard("Emergency Family Contact") {
         OutlinedTextField(
             value = emergencyName,
@@ -529,7 +576,7 @@ private fun FreeAiTab(engine: BondhuEngine) {
         colors = CardDefaults.cardColors(containerColor = BondhuColors.CalmTealSoft)
     ) {
         Text(
-            text = "1 free Gemini key tries 6 models in priority order (skips any model hitting a daily limit automatically), then falls back to Groq & OpenRouter if added. All keys stay encrypted offline.",
+            text = "1 free Gemini key tries all 8 free Gemini models in priority order (skipping limit-hit models automatically), then Groq (~1,000/day free!) and OpenRouter. Keys stay encrypted offline.",
             style = MaterialTheme.typography.bodyMedium,
             color = BondhuColors.Ink,
             modifier = Modifier.padding(14.dp)

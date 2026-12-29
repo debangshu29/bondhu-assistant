@@ -5,4 +5,6 @@
     <string name="floating_notif_text">Tap the cute Bondhu bubble anytime to talk.</string>
     <string name="channel_assistant">Bondhu Assistant</string>
     <string name="channel_reminders">Medicine &amp; Daily Reminders</string>
+    <string name="accessibility_service_desc">Optional helper used ONLY after you confirm Yes to press Send or start a WhatsApp voice/video call. Hard-blocked on all banking, UPI, and password apps.</string>
+    <string name="notification_listener_label">Bondhu Message Reader (Offline)</string>
 </resources>

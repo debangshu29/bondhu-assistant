@@ -133,7 +133,8 @@ class FloatingBondhuService : Service() {
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = engine.prefs.bubbleX
+            val savedX = engine.prefs.bubbleX
+            x = if (savedX < 0) resources.displayMetrics.widthPixels - sizePx - dp(10) else savedX
             y = engine.prefs.bubbleY
         }
 

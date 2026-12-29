@@ -18,16 +18,21 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
+import com.bondhu.assistant.notifications.BondhuNotificationListener
 import com.bondhu.assistant.overlay.FloatingBondhuService
 import com.bondhu.assistant.reminders.ReminderScheduler
 import com.bondhu.assistant.ui.screens.FamilySetupScreen
 import com.bondhu.assistant.ui.screens.HomeScreen
+import com.bondhu.assistant.ui.screens.LearningScreen
+import com.bondhu.assistant.ui.screens.MessagesScreen
 import com.bondhu.assistant.ui.screens.RemindersScreen
 import com.bondhu.assistant.ui.theme.BondhuTheme
 
 private enum class AppScreen {
     HOME,
     REMINDERS,
+    MESSAGES,
+    LEARNING,
     FAMILY_SETUP
 }
 
@@ -59,6 +64,8 @@ class MainActivity : FragmentActivity() {
                 ) { _ -> }
 
                 LaunchedEffect(Unit) {
+                    engine.onOpenLearningRequested = { screen = AppScreen.LEARNING }
+                    engine.onOpenMessagesRequested = { screen = AppScreen.MESSAGES }
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                         val hasNotif = ContextCompat.checkSelfPermission(
                             this@MainActivity,
@@ -70,7 +77,18 @@ class MainActivity : FragmentActivity() {
                     }
                 }
 
+                val contactsPermissionLauncher = rememberLauncherForActivityResult(
+                    contract = ActivityResultContracts.RequestPermission()
+                ) { _ -> }
+
                 fun handleTalk() {
+                    val hasContacts = ContextCompat.checkSelfPermission(
+                        this@MainActivity,
+                        Manifest.permission.READ_CONTACTS
+                    ) == PackageManager.PERMISSION_GRANTED
+                    if (!hasContacts) {
+                        contactsPermissionLauncher.launch(Manifest.permission.READ_CONTACTS)
+                    }
                     val hasMic = ContextCompat.checkSelfPermission(
                         this@MainActivity,
                         Manifest.permission.RECORD_AUDIO
@@ -115,8 +133,38 @@ class MainActivity : FragmentActivity() {
                             reminders = engine.logsStore.loadReminders()
                             screen = AppScreen.REMINDERS
                         },
+                        onOpenMessages = { screen = AppScreen.MESSAGES },
+                        onOpenLearning = { screen = AppScreen.LEARNING },
                         onOpenFamilySetup = { screen = AppScreen.FAMILY_SETUP },
                         onToggleFloating = { handleToggleFloating(it) }
+                    )
+
+                    AppScreen.MESSAGES -> MessagesScreen(
+                        listenerEnabled = BondhuNotificationListener.isEnabled(this@MainActivity),
+                        onBack = { screen = AppScreen.HOME },
+                        onOpenListenerSettings = {
+                            startActivity(Intent("android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS"))
+                        },
+                        onReadAllAloud = { engine.readUnreadMessagesAloud() },
+                        onReadSingle = { msg ->
+                            engine.readSingleMessage(
+                                sender = msg.sender,
+                                appName = msg.appName,
+                                text = msg.text,
+                                isSensitive = msg.isSensitiveOtpOrBank,
+                                id = msg.id
+                            )
+                        },
+                        onQueueReply = { sender, text ->
+                            engine.queueWhatsAppReply(sender, text)
+                            screen = AppScreen.HOME
+                        }
+                    )
+
+                    AppScreen.LEARNING -> LearningScreen(
+                        mascotState = snapshot.state,
+                        onBack = { screen = AppScreen.HOME },
+                        onReadAloud = { text -> engine.speakText(text) }
                     )
 
                     AppScreen.REMINDERS -> RemindersScreen(

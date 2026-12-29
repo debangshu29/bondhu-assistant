@@ -23,7 +23,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Alarm
 import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.MarkChatUnread
 import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.School
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Widgets
@@ -67,6 +69,8 @@ fun HomeScreen(
     onNoTap: () -> Unit,
     onCallFamilyTap: () -> Unit,
     onOpenReminders: () -> Unit,
+    onOpenMessages: () -> Unit,
+    onOpenLearning: () -> Unit,
     onOpenFamilySetup: () -> Unit,
     onToggleFloating: (Boolean) -> Unit
 ) {
@@ -351,6 +355,80 @@ fun HomeScreen(
                         Text("Help / Call", style = MaterialTheme.typography.titleMedium, color = BondhuColors.Ink)
                         Text(
                             text = emergencyName,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = BondhuColors.MutedInk,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(12.dp))
+
+        // Phase 2 shortcut row: Messages & Learn
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Card(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(108.dp)
+                    .clip(RoundedCornerShape(22.dp))
+                    .clickable(onClick = onOpenMessages),
+                shape = RoundedCornerShape(22.dp),
+                colors = CardDefaults.cardColors(containerColor = BondhuColors.CalmTealSoft)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.MarkChatUnread,
+                        contentDescription = null,
+                        tint = BondhuColors.CalmTeal,
+                        modifier = Modifier.size(28.dp)
+                    )
+                    Column {
+                        Text("Messages", style = MaterialTheme.typography.titleMedium, color = BondhuColors.Ink)
+                        Text(
+                            text = if (snapshot.unreadMessageCount > 0) "${snapshot.unreadMessageCount} new" else "Read aloud",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (snapshot.unreadMessageCount > 0) BondhuColors.CalmTeal else BondhuColors.MutedInk,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+
+            Card(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(108.dp)
+                    .clip(RoundedCornerShape(22.dp))
+                    .clickable(onClick = onOpenLearning),
+                shape = RoundedCornerShape(22.dp),
+                colors = CardDefaults.cardColors(containerColor = BondhuColors.WarmPeach)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.School,
+                        contentDescription = null,
+                        tint = BondhuColors.MarigoldDark,
+                        modifier = Modifier.size(28.dp)
+                    )
+                    Column {
+                        Text("Learn", style = MaterialTheme.typography.titleMedium, color = BondhuColors.Ink)
+                        Text(
+                            text = "Step by step",
                             style = MaterialTheme.typography.labelMedium,
                             color = BondhuColors.MutedInk,
                             maxLines = 1
