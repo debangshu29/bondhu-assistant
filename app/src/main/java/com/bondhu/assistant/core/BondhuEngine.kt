@@ -548,9 +548,15 @@ class BondhuEngine(private val appContext: Context) {
                         )
                     }
                     activeTaskJob = scope.launch {
-                        // Capture compact live screen map of the CURRENT open app (hard-blocked on banks/UPI/passwords!)
+                        // Capture compact live screen map of the CURRENT open app (hard-blocked on banks/UPI/PIN screens!)
                         val snap = BondhuAccessibilityService.instance?.captureScreenMap()
-                        val screenContext = if (snap != null && !snap.isBlocked && snap.elements.isNotEmpty()) {
+                        if (snap != null && snap.isBlocked) {
+                            _ui.update { it.copy(activeTaskSummary = "") }
+                            logsStore.logActivity("Shielded payment/banking screen: ${snap.packageName}", "PRIVACY")
+                            respond("এটি ব্যাংক বা পেমেন্ট স্ক্রিন — নিরাপত্তার জন্য আমি এটা পড়ছি না বা ট্যাপ করছি না। বেরিয়ে যেতে বলুন 'Go back' বা ব্যাংক অ্যাপ খুলতে বলুন 'Banking mode'।")
+                            return@launch
+                        }
+                        val screenContext = if (snap != null && snap.elements.isNotEmpty()) {
                             snap.compactText.take(2600)
                         } else {
                             ""
@@ -600,14 +606,39 @@ class BondhuEngine(private val appContext: Context) {
                 logsStore.logActivity("Take photo command", "SCREEN")
                 respond(PhoneActions.takePhoto(appContext))
             }
+            OfflineCommand.PauseHelperForBanking -> {
+                val svc = BondhuAccessibilityService.instance
+                if (svc == null) {
+                    respond("Auto-Tap Helper আগেই বন্ধ আছে — ব্যাংক ও পেমেন্ট অ্যাপ স্বাভাবিকভাবেই খুলবে!")
+                } else {
+                    svc.pauseForBanking()
+                    logsStore.logActivity("Paused Auto-Tap Helper for Banking Mode", "PRIVACY")
+                    respond("Auto-Tap Helper বন্ধ করে দিয়েছি! এখন যেকোনো ব্যাংক বা পেমেন্ট অ্যাপ খুলে কাজ করুন। পরে Family Setup থেকে আবার চালু করে নেবেন।")
+                }
+            }
             is OfflineCommand.ScrollScreen -> {
                 val svc = BondhuAccessibilityService.instance
                 if (svc == null) {
                     respond("স্ক্রল করতে Family Setup → Auto-Tap Helper চালু করুন।")
                 } else {
-                    val ok = svc.scrollCurrentScreen(cmd.direction)
-                    logsStore.logActivity("Scrolled ${cmd.direction}", "SCREEN")
-                    respond(if (ok) "${if (cmd.direction == "up") "উপরে" else "নিচে"} স্ক্রল করেছি।" else "এই স্ক্রিনে স্ক্রল করা যাচ্ছে না।")
+                    // Collapse Floating Bondhu card FIRST (180ms) so the swipe lands straight on the app!
+                    _ui.update { it.copy(state = BondhuState.IDLE, replyText = "স্ক্রল করছি…") }
+                    mainHandler.postDelayed({
+                        val ok = svc.scrollCurrentScreen(cmd.direction)
+                        logsStore.logActivity("Scrolled ${cmd.direction}", "SCREEN")
+                        val label = when (cmd.direction) {
+                            "up" -> "উপরে"
+                            "left" -> "বামে"
+                            "right" -> "ডানে"
+                            else -> "নিচে"
+                        }
+                        _ui.update {
+                            it.copy(
+                                state = BondhuState.IDLE,
+                                replyText = if (ok) "$label স্ক্রল করেছি।" else "এই স্ক্রিনে স্ক্রল করা যাচ্ছে না।"
+                            )
+                        }
+                    }, 180L)
                 }
             }
             OfflineCommand.GoBack -> {
@@ -762,9 +793,17 @@ class BondhuEngine(private val appContext: Context) {
                 if (svc == null) {
                     respond("Auto-Tap Helper চালু নেই।")
                 } else {
-                    val ok = svc.scrollCurrentScreen(dir)
-                    logsStore.logActivity("Scrolled $dir (AI)", "SCREEN")
-                    respond(if (ok) "স্ক্রল করেছি।" else "এই স্ক্রিনে স্ক্রল করা যাচ্ছে না।")
+                    _ui.update { it.copy(state = BondhuState.IDLE, replyText = "স্ক্রল করছি…") }
+                    mainHandler.postDelayed({
+                        val ok = svc.scrollCurrentScreen(dir)
+                        logsStore.logActivity("Scrolled $dir (AI)", "SCREEN")
+                        _ui.update {
+                            it.copy(
+                                state = BondhuState.IDLE,
+                                replyText = if (ok) "স্ক্রল করেছি।" else "এই স্ক্রিনে স্ক্রল করা যাচ্ছে না।"
+                            )
+                        }
+                    }, 180L)
                 }
                 true
             }

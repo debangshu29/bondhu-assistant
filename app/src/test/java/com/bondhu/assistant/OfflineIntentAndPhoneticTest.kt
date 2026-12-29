@@ -5,6 +5,7 @@ import com.bondhu.assistant.actions.ConfirmChoice
 import com.bondhu.assistant.actions.ContactsHelper
 import com.bondhu.assistant.actions.OfflineCommand
 import com.bondhu.assistant.actions.OfflineIntentMatcher
+import com.bondhu.assistant.privacy.PrivacyGatekeeper
 import com.bondhu.assistant.voice.WavUtils
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -183,5 +184,30 @@ class OfflineIntentAndPhoneticTest {
         // Non-app phrases must NOT turn into OpenAnyApp
         val notApp = OfflineIntentMatcher.match("open a video")
         assertTrue(notApp is OfflineCommand.TapOrdinalItem)
+    }
+
+    @Test
+    fun matchesScrollDirectionsBankingModeAndSmartPaymentShield() {
+        assertEquals(OfflineCommand.ScrollScreen("left"), OfflineIntentMatcher.match("scroll left"))
+        assertEquals(OfflineCommand.ScrollScreen("right"), OfflineIntentMatcher.match("swipe right"))
+        assertEquals(OfflineCommand.PauseHelperForBanking, OfflineIntentMatcher.match("banking mode"))
+        assertEquals(OfflineCommand.PauseHelperForBanking, OfflineIntentMatcher.match("ব্যাংক মোড"))
+
+        // Amazon shopping feed MUST stay allowed (NOT blocked!)
+        assertTrue(
+            !PrivacyGatekeeper.isSensitivePaymentScreen(
+                "in.amazon.mShop.android.shopping",
+                "CURRENT_APP: in.amazon.mShop.android.shopping\n[1] btn \"Search Amazon.in\"\n[2] card \"Rice 5kg Rs 350\""
+            )
+        )
+        // Amazon Pay UPI PIN screen inside Amazon MUST be shielded!
+        assertTrue(
+            PrivacyGatekeeper.isSensitivePaymentScreen(
+                "in.amazon.mShop.android.shopping",
+                "CURRENT_APP: in.amazon.mShop.android.shopping\n[1] input \"Enter UPI PIN\"\n[2] btn \"Pay now\""
+            )
+        )
+        // Dedicated banking/UPI apps remain hard-blocked
+        assertTrue(PrivacyGatekeeper.isSensitivePaymentScreen("com.phonepe.app", "Home"))
     }
 }

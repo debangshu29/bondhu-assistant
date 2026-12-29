@@ -22,6 +22,7 @@ sealed class OfflineCommand {
     data class ScrollScreen(val direction: String) : OfflineCommand()
     data object GoBack : OfflineCommand()
     data object GoHome : OfflineCommand()
+    data object PauseHelperForBanking : OfflineCommand()
     data object CallFamily : OfflineCommand()
     data object CallNextFamily : OfflineCommand()
     data class CallContactByName(val query: String) : OfflineCommand()
@@ -93,11 +94,20 @@ object OfflineIntentMatcher {
         }
 
         // Screen navigation & universal app control (instant offline!)
+        if (hasAny(t, "banking mode", "bank mode", "pause helper", "pause accessibility", "turn off accessibility", "open bank", "ব্যাংক মোড", "হেল্পার বন্ধ")) {
+            return OfflineCommand.PauseHelperForBanking
+        }
         if (hasAny(t, "scroll down", "swipe down", "go down", "নিচে নামাও", "নিচে যাও", "স্ক্রল ডাউন")) {
             return OfflineCommand.ScrollScreen("down")
         }
         if (hasAny(t, "scroll up", "swipe up", "go up", "উপরে ওঠো", "উপরে যাও", "স্ক্রল আপ")) {
             return OfflineCommand.ScrollScreen("up")
+        }
+        if (hasAny(t, "scroll left", "swipe left", "go left", "বামে যাও", "বাঁদিকে যাও")) {
+            return OfflineCommand.ScrollScreen("left")
+        }
+        if (hasAny(t, "scroll right", "swipe right", "go right", "ডানে যাও", "ডানদিকে যাও")) {
+            return OfflineCommand.ScrollScreen("right")
         }
         if (hasAny(t, "go back", "press back", "পিছনে যাও", "ব্যাক করো") || t == "back") {
             return OfflineCommand.GoBack

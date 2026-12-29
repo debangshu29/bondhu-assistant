@@ -81,6 +81,13 @@ class BondhuAccessibilityService : AccessibilityService() {
         if (now - lastActionMs < 450L) return
 
         val pkg = event?.packageName?.toString() ?: return
+        // Safety wall: if a pure banking/UPI/password app opens while an automated Bondhu goal is running,
+        // abort immediately and step out to Home so Bondhu never interacts with banking screens!
+        if (PrivacyGatekeeper.isBlockedPackage(pkg)) {
+            activeGoal = null
+            performGlobalAction(GLOBAL_ACTION_HOME)
+            return
+        }
         val root = getTargetAppRoot() ?: rootInActiveWindow ?: return
 
         when (goal.type) {
@@ -283,6 +290,13 @@ class BondhuAccessibilityService : AccessibilityService() {
                 append("[${el.index}] ${el.role} \"${el.label}\" (y=${yPct}%)\n")
             }
         }
+        // Smart screen-level payment/PIN check (so Amazon shopping works normally,
+        // while Amazon Pay UPI / PIN / CVV / Card screens stay strictly private!)
+        if (PrivacyGatekeeper.isSensitivePaymentScreen(pkg, lines)) {
+            lastCapturedElements = emptyList()
+            lastCapturedPackage = pkg
+            return ScreenSnapshot(pkg, isBlocked = true, emptyList(), "")
+        }
         return ScreenSnapshot(pkg, isBlocked = false, sorted, lines.trim())
     }
 
@@ -335,46 +349,76 @@ class BondhuAccessibilityService : AccessibilityService() {
 
     fun scrollCurrentScreen(direction: String): Boolean {
         val root = getTargetAppRoot() ?: return false
+        val pkg = root.packageName?.toString().orEmpty()
+        if (PrivacyGatekeeper.isBlockedPackage(pkg)) return false
+
         val dir = direction.lowercase()
-        val action = when (dir) {
-            "up", "top", "prev", "previous" -> AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
-            else -> AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
-        }
-        // Try real Accessibility scroll first
-        val q = ArrayDeque<AccessibilityNodeInfo>()
-        q.add(root)
-        while (q.isNotEmpty()) {
-            val n = q.removeFirst()
-            if (n.isScrollable && n.isVisibleToUser && n.performAction(action)) {
-                return true
-            }
-            for (i in 0 until n.childCount) n.getChild(i)?.let { q.add(it) }
-        }
-        // Fallback: smooth real swipe gesture (works on custom feeds, WebViews, YouTube, etc.!)
         val dm = resources.displayMetrics
         val cx = dm.widthPixels / 2f
-        val topY = dm.heightPixels * 0.28f
-        val botY = dm.heightPixels * 0.74f
+        val topY = dm.heightPixels * 0.24f
+        val botY = dm.heightPixels * 0.78f
+        val midY = dm.heightPixels * 0.50f
+        val leftX = dm.widthPixels * 0.18f
+        val rightX = dm.widthPixels * 0.82f
+
+        // 1. ALWAYS prefer real finger-swipe gestures first!
+        //    Fixes tiny horizontal chip-bar hijacking on YouTube/Zomato/Amazon so EVERY scroll moves ~55% reliably!
         val path = Path()
+        val durationMs = when (dir) {
+            "left", "right" -> 340L
+            else -> 420L
+        }
         when (dir) {
             "up", "top" -> {
                 path.moveTo(cx, topY)
                 path.lineTo(cx, botY)
             }
             "left" -> {
-                path.moveTo(dm.widthPixels * 0.2f, dm.heightPixels / 2f)
-                path.lineTo(dm.widthPixels * 0.8f, dm.heightPixels / 2f)
+                path.moveTo(leftX, midY)
+                path.lineTo(rightX, midY)
             }
             "right" -> {
-                path.moveTo(dm.widthPixels * 0.8f, dm.heightPixels / 2f)
-                path.lineTo(dm.widthPixels * 0.2f, dm.heightPixels / 2f)
+                path.moveTo(rightX, midY)
+                path.lineTo(leftX, midY)
             }
             else -> {
                 path.moveTo(cx, botY)
                 path.lineTo(cx, topY)
             }
         }
-        return dispatchSimpleGesture(path, 320L)
+        if (dispatchSimpleGesture(path, durationMs)) return true
+
+        // 2. Fallback: only scroll the LARGEST main-feed scrollable container (never a tiny chip row!)
+        if (dir == "left" || dir == "right") return false
+        val action = if (dir == "up" || dir == "top") {
+            AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
+        } else {
+            AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
+        }
+        val q = ArrayDeque<AccessibilityNodeInfo>()
+        q.add(root)
+        val rect = Rect()
+        var bestContainer: AccessibilityNodeInfo? = null
+        var bestArea = 0L
+        while (q.isNotEmpty()) {
+            val n = q.removeFirst()
+            if (n.isScrollable && n.isVisibleToUser) {
+                n.getBoundsInScreen(rect)
+                val area = rect.width().toLong() * rect.height().toLong()
+                if (rect.height() >= dm.heightPixels * 0.42f && area > bestArea) {
+                    bestArea = area
+                    bestContainer = n
+                }
+            }
+            for (i in 0 until n.childCount) n.getChild(i)?.let { q.add(it) }
+        }
+        return bestContainer?.performAction(action) ?: false
+    }
+
+    /** Cleanly disables Accessibility Service via official Android API so banking/UPI apps open immediately! */
+    fun pauseForBanking() {
+        activeGoal = null
+        disableSelf()
     }
 
     fun goBack(): Boolean = performGlobalAction(GLOBAL_ACTION_BACK)

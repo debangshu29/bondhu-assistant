@@ -585,10 +585,21 @@ private fun GeneralSettingsTab(
             },
             modifier = Modifier.fillMaxWidth()
         ) {
-            Text(if (helperOn) "Auto-Tap Helper: ON ✓" else "Enable Auto-Tap Helper (WhatsApp & YouTube)")
+            Text(if (helperOn) "Auto-Tap Helper: ON ✓" else "Enable Auto-Tap Helper (All Apps)")
+        }
+        if (helperOn) {
+            OutlinedButton(
+                onClick = {
+                    com.bondhu.assistant.accessibility.BondhuAccessibilityService.instance?.pauseForBanking()
+                    helperOn = false
+                },
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("Pause Helper for Banking Apps")
+            }
         }
         Text(
-            "In Accessibility → Installed apps → Bondhu: turn ON the main 'Bondhu' switch only. Keep 'Bondhu shortcut' OFF (not needed).",
+            "In Accessibility → Installed apps → Bondhu: turn ON the main 'Bondhu' switch only (keep 'Bondhu shortcut' OFF). Bank/UPI apps block ALL Accessibility helpers for fraud safety — tap 'Pause Helper for Banking Apps' (or say 'Banking mode') to pause in 1 tap!",
             style = MaterialTheme.typography.labelMedium,
             color = BondhuColors.MutedInk
         )

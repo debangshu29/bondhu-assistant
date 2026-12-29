@@ -46,6 +46,23 @@ object PrivacyGatekeeper {
     fun isBlockedPackage(packageName: String?): Boolean =
         packageName != null && HARD_BLOCKED_PACKAGES.contains(packageName)
 
+    /**
+     * Screen-level payment/PIN intelligence (so normal shopping apps like Amazon, Flipkart,
+     * Zomato, and Swiggy stay 100% USABLE — only their wallet/UPI/card/PIN screens are shielded!).
+     */
+    fun isSensitivePaymentScreen(packageName: String?, screenText: String): Boolean {
+        if (isBlockedPackage(packageName)) return true
+        val low = screenText.lowercase()
+        val strongCues = listOf(
+            "upi pin", "enter upi pin", "enter mpin", "mpin", "enter pin",
+            "cvv", "card number", "expiry date", "net banking", "netbanking",
+            "enter your password", "enter password", "account number", "ifsc",
+            "amazon pay upi", "select a bank account", "link bank account",
+            "verify your bank", "razorpay", "cashfree", "debit card", "credit card"
+        )
+        return strongCues.any { low.contains(it) }
+    }
+
     fun sanitizeForCloud(
         rawText: String,
         vaultEntries: List<VaultEntry>,
