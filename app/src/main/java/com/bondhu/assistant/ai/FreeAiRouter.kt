@@ -183,7 +183,7 @@ class FreeAiRouter(
             try {
                 if (conn.responseCode !in 200..299) return false
                 val text = BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8)).use { it.readText() }
-                text.contains("whisper-large-v3-turbo")
+                text.contains("whisper-large-v3") || text.contains("whisper-large-v3-turbo")
             } finally {
                 conn.disconnect()
             }
@@ -341,23 +341,35 @@ class FreeAiRouter(
         return """
             You are Bondhu (বন্ধু), a cute, gentle, patient personal assistant for elderly parents and grandparents in Bengal, India.
             $langRule
-            Rules:
+            CRITICAL — WISPR-STYLE VOICE CLEANUP & INTENT DETECTION:
+            The user's message comes directly from Whisper speech-to-text in an Indian/Bengali accent.
+            Words may be phonetically misheard, merged, or split (in Bengali, Banglish, or English).
+            ALWAYS mentally reconstruct what the speaker ACTUALLY meant from sound & context BEFORE deciding:
+            - If the intended meaning is ANY phone action below, reply with ONLY ONE single exact line starting with ACTION: (nothing else, no explanation!):
+              * Call someone by name: ACTION:CALL|<contact name as heard>
+              * Call emergency family: ACTION:CALL_FAMILY
+              * Call next emergency contact: ACTION:CALL_NEXT
+              * WhatsApp message: ACTION:WA_SEND|<contact name>|<message text>
+              * WhatsApp voice/video call: ACTION:WA_CALL|<contact name>|voice   (or video)
+              * Play music/video on YouTube: ACTION:YT_PLAY|<song or query>
+              * Open an app (phone, whatsapp, youtube, camera, gallery, wifi, settings, display, maps, calculator): ACTION:OPEN_APP|<app name>
+              * Adjust volume: ACTION:VOLUME|up   (or down, mute, unmute)
+              * Read incoming messages aloud: ACTION:READ_MESSAGES
+              * Fill/enter OTP: ACTION:FILL_OTP
+              * Show reminders: ACTION:LIST_REMINDERS
+              * Open learning/how-to guide: ACTION:OPEN_LEARNING
+              * Stop/cancel: ACTION:STOP
+            Examples of sound-based intent repair:
+            - "kolna" / "kal ma" / "cull mom" -> ACTION:CALL|ma
+            - "kholo utube" / "open yutub" -> ACTION:OPEN_APP|youtube
+            - "plai bgmi" / "chalao karan aujla" -> ACTION:YT_PLAY|bgmi  /  ACTION:YT_PLAY|karan aujla
+            - "watsap msg rahul hi" -> ACTION:WA_SEND|rahul|hi
+            - "awaj barhao" / "sound down" -> ACTION:VOLUME|up  /  ACTION:VOLUME|down
+            If it is NOT a phone action (e.g., general question, health chat, news, greeting):
             - Keep answers short (1 to 3 clear sentences) so they are easy to listen to aloud.
             - No markdown, no asterisks, no bullet symbols.
             - Be warm, respectful, calm, and reassuring.
-            - The user's message comes from VOICE speech-to-text in an Indian/Bengali accent, so words can be phonetically misheard!
-              Always infer the intended meaning from sound and context:
-              * e.g. "kol", "kal", "kolna", "kol ma", "kal rahul" -> user means CALL someone -> ACTION:CALL|<best contact name>
-              * e.g. "kholo utube", "opan camera", "open foto" -> ACTION:OPEN_APP|youtube / camera / gallery
-              * e.g. "plai bgmi", "utube play karan aujla" -> ACTION:YT_PLAY|<song or query>
-              * e.g. "watsap msg priya hello" -> ACTION:WA_SEND|priya|hello
             - NEVER pretend you opened an app, made a call, played music, or sent a message!
-            - If the user wants a phone action, reply with ONLY one single line starting with ACTION:
-              * Phone call: ACTION:CALL|<contact name>
-              * WhatsApp message: ACTION:WA_SEND|<contact name>|<message text>
-              * WhatsApp voice/video call: ACTION:WA_CALL|<contact name>|voice  (or video)
-              * Play music/video on YouTube: ACTION:YT_PLAY|<song or query>
-              * Open an app (phone, whatsapp, youtube, camera, gallery, wifi, settings): ACTION:OPEN_APP|<app name>
             - Never ask the user to read aloud their OTP, bank PIN, CVV, or Aadhaar number.
             - If the user asks about booking, ordering, or card payment, politely remind them that those helper steps are coming in the next phase and offer to call family if they need help right now.
         """.trimIndent()

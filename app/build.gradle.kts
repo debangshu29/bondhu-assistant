@@ -12,8 +12,8 @@ android {
         applicationId = "com.bondhu.assistant"
         minSdk = 26
         targetSdk = 35
-        versionCode = 13
-        versionName = "0.7.2-smart-phonetics"
+        versionCode = 14
+        versionName = "0.7.3-whisper-v3"
 
         vectorDrawables {
             useSupportLibrary = true

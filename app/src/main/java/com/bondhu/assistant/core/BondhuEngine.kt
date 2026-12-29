@@ -1,6 +1,7 @@
 package com.bondhu.assistant.core
 
 import android.content.Context
+import android.media.AudioManager
 import android.os.Handler
 import android.os.Looper
 import com.bondhu.assistant.accessibility.BondhuAccessibilityService
@@ -674,6 +675,14 @@ class BondhuEngine(private val appContext: Context) {
                 executeOfflineCommand(OfflineCommand.CallContactByName(target), target)
                 true
             }
+            "CALL_FAMILY" -> {
+                executeOfflineCommand(OfflineCommand.CallFamily, "call family")
+                true
+            }
+            "CALL_NEXT" -> {
+                executeOfflineCommand(OfflineCommand.CallNextFamily, "call next")
+                true
+            }
             "WA_SEND" -> {
                 val target = parts.getOrNull(1)?.trim().orEmpty()
                 val msg = parts.drop(2).joinToString("|").trim()
@@ -693,6 +702,37 @@ class BondhuEngine(private val appContext: Context) {
                 executeOfflineCommand(OfflineCommand.PlayYouTube(query), query)
                 true
             }
+            "VOLUME" -> {
+                val dir = when (parts.getOrNull(1)?.trim()?.lowercase()) {
+                    "up", "raise", "increase", "louder" -> AudioManager.ADJUST_RAISE
+                    "down", "lower", "decrease", "quieter" -> AudioManager.ADJUST_LOWER
+                    "mute", "silent" -> AudioManager.ADJUST_MUTE
+                    "unmute", "on" -> AudioManager.ADJUST_UNMUTE
+                    else -> return false
+                }
+                executeOfflineCommand(OfflineCommand.AdjustVolume(dir), body)
+                true
+            }
+            "READ_MESSAGES" -> {
+                executeOfflineCommand(OfflineCommand.ReadMessages, "read messages")
+                true
+            }
+            "FILL_OTP" -> {
+                executeOfflineCommand(OfflineCommand.FillOtp, "fill otp")
+                true
+            }
+            "LIST_REMINDERS" -> {
+                executeOfflineCommand(OfflineCommand.ListReminders, "reminders")
+                true
+            }
+            "OPEN_LEARNING" -> {
+                executeOfflineCommand(OfflineCommand.OpenLearning, "learn")
+                true
+            }
+            "STOP" -> {
+                executeOfflineCommand(OfflineCommand.StopSpeakingOrCancel, "stop")
+                true
+            }
             "OPEN_APP" -> {
                 val app = parts.getOrNull(1)?.trim()?.lowercase().orEmpty()
                 when {
@@ -702,6 +742,9 @@ class BondhuEngine(private val appContext: Context) {
                     app.contains("camera") -> executeOfflineCommand(OfflineCommand.OpenCamera, app)
                     app.contains("photo") || app.contains("gallery") -> executeOfflineCommand(OfflineCommand.OpenGallery, app)
                     app.contains("wifi") -> executeOfflineCommand(OfflineCommand.OpenWifi, app)
+                    app.contains("display") || app.contains("text") || app.contains("font") -> executeOfflineCommand(OfflineCommand.OpenDisplayTextSize, app)
+                    app.contains("map") -> executeOfflineCommand(OfflineCommand.OpenApp("com.google.android.apps.maps", "Maps"), app)
+                    app.contains("calc") -> executeOfflineCommand(OfflineCommand.OpenApp("com.google.android.calculator", "Calculator"), app)
                     app.contains("setting") -> executeOfflineCommand(OfflineCommand.OpenSettings, app)
                     else -> return false
                 }

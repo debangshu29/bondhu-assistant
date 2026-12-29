@@ -348,7 +348,7 @@ private fun GeneralSettingsTab(
             Column(modifier = Modifier.weight(1f)) {
                 Text("Groq Whisper HD Ears", style = MaterialTheme.typography.titleMedium)
                 Text(
-                    "Uses whisper-large-v3-turbo for much better Banglish & name hearing (falls back offline automatically).",
+                    "Uses full whisper-large-v3 (auto-falls back to turbo + offline mic) with AI cleanup for much better Bengali, Banglish & name hearing.",
                     style = MaterialTheme.typography.labelMedium,
                     color = BondhuColors.MutedInk
                 )

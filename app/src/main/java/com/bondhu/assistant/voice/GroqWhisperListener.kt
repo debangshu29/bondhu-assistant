@@ -91,15 +91,16 @@ object WavUtils {
 }
 
 /**
- * High-accuracy Bengali / English / Banglish voice ear powered by Groq `whisper-large-v3-turbo`.
+ * High-accuracy Bengali / English / Banglish voice ear powered by Groq full `whisper-large-v3` (1.55B)
+ * with automatic fallback to `whisper-large-v3-turbo` (809M) on HTTP 429 or errors!
  *
  * Uses raw `AudioRecord` (16 kHz mono 16-bit PCM -> WAV) instead of `MediaRecorder`:
  * - Exact RMS speech detection on 100% of Android phones (never broken `maxAmplitude = 0`!)
  * - Adaptive noise-floor calibration over the first 0.35s for quiet elderly voices
  * - Live hearing meter ("Hearing you… ▮▮▯▯") on both Home screen & Floating Bondhu card
  * - Guaranteed valid WAV header even for short 0.4s "হ্যাঁ"/"না"/"Yes"/"No" replies
- * - Rotates Key #1 -> Backup Key #2 automatically on HTTP 429
- * - Logs exact HTTP/error details into "What Went Online?" audit log
+ * - Rotates full `whisper-large-v3` -> `whisper-large-v3-turbo` and Key #1 -> Backup Key #2 automatically
+ * - Logs exact model + HTTP/error details into "What Went Online?" audit log
  */
 class GroqWhisperListener(
     private val context: Context,
@@ -121,6 +122,8 @@ class GroqWhisperListener(
     private var activeNameHint: String = ""
     private var activeLanguageCode: String? = null
     private var sessionToken = 0L
+    private val modelCooldownUntilMs = mutableMapOf<String, Long>()
+    private val rateLimitCooldownMs = 10 * 60 * 1000L
 
     private val maxSessionMs = 30_000L
     private val noSpeechTimeoutMs = 10_000L
@@ -468,82 +471,93 @@ class GroqWhisperListener(
         durationSec: Float
     ): Pair<String?, String?> = withContext(Dispatchers.IO) {
         var lastError = "Failed"
+        val models = listOf("whisper-large-v3", "whisper-large-v3-turbo")
+        val nowMs = System.currentTimeMillis()
         for ((idx, key) in keys.withIndex()) {
-            val boundary = "----BondhuBoundary${System.currentTimeMillis()}"
-            val url = URL("https://api.groq.com/openai/v1/audio/transcriptions")
-            val conn = (url.openConnection() as HttpURLConnection).apply {
-                requestMethod = "POST"
-                connectTimeout = 10_000
-                readTimeout = 25_000
-                doOutput = true
-                setRequestProperty("Authorization", "Bearer $key")
-                setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
-            }
-            try {
-                DataOutputStream(conn.outputStream).use { out ->
-                    fun writeField(name: String, value: String) {
-                        out.writeBytes("--$boundary\r\n")
-                        out.writeBytes("Content-Disposition: form-data; name=\"$name\"\r\n\r\n")
-                        out.write(value.toByteArray(Charsets.UTF_8))
-                        out.writeBytes("\r\n")
-                    }
-                    writeField("model", "whisper-large-v3-turbo")
-                    writeField("temperature", "0")
-                    if (!languageCode.isNullOrBlank()) {
-                        writeField("language", languageCode)
-                    }
-                    if (hintPrompt.isNotBlank()) {
-                        writeField("prompt", hintPrompt)
-                    }
-                    // WAV audio file part
-                    out.writeBytes("--$boundary\r\n")
-                    out.writeBytes("Content-Disposition: form-data; name=\"file\"; filename=\"clip.wav\"\r\n")
-                    out.writeBytes("Content-Type: audio/wav\r\n\r\n")
-                    FileInputStream(file).use { input ->
-                        input.copyTo(out, bufferSize = 8192)
-                    }
-                    out.writeBytes("\r\n--$boundary--\r\n")
-                    out.flush()
-                }
+            for ((mIdx, modelName) in models.withIndex()) {
+                val cooldownKey = "k${idx + 1}:$modelName"
+                val blockedUntil = modelCooldownUntilMs[cooldownKey] ?: 0L
+                if (nowMs < blockedUntil) continue
 
-                val code = conn.responseCode
-                if (code in 200..299) {
-                    val body = BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8)).use { it.readText() }
-                    val text = JSONObject(body).optString("text", "").trim()
-                    logsStore.logNetworkAudit(
-                        provider = "Groq Whisper (Key #${idx + 1})",
-                        model = "whisper-large-v3-turbo",
-                        sanitizedPayload = "WAV (${"%.1f".format(durationSec)}s, ${file.length() / 1024} KB) → \"${text.take(120)}\"",
-                        redactionCount = 0,
-                        status = if (idx == 0) "OK" else "FALLBACK"
-                    )
-                    return@withContext text to null
-                } else {
-                    val errBody = try {
-                        conn.errorStream?.let { BufferedReader(InputStreamReader(it, Charsets.UTF_8)).use { r -> r.readText() } }.orEmpty()
-                    } catch (_: Exception) {
-                        ""
-                    }
-                    lastError = "HTTP $code"
-                    logsStore.logNetworkAudit(
-                        provider = "Groq Whisper (Key #${idx + 1})",
-                        model = "whisper-large-v3-turbo",
-                        sanitizedPayload = "WAV (${"%.1f".format(durationSec)}s) err=${errBody.take(140)}",
-                        redactionCount = 0,
-                        status = if (code == 429) "LIMIT_429" else "ERROR_$code"
-                    )
+                val boundary = "----BondhuBoundary${System.currentTimeMillis()}"
+                val url = URL("https://api.groq.com/openai/v1/audio/transcriptions")
+                val conn = (url.openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    connectTimeout = 10_000
+                    readTimeout = 25_000
+                    doOutput = true
+                    setRequestProperty("Authorization", "Bearer $key")
+                    setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
                 }
-            } catch (e: Exception) {
-                lastError = e.javaClass.simpleName
-                logsStore.logNetworkAudit(
-                    provider = "Groq Whisper (Key #${idx + 1})",
-                    model = "whisper-large-v3-turbo",
-                    sanitizedPayload = "WAV (${"%.1f".format(durationSec)}s) ex=${e.message?.take(120) ?: lastError}",
-                    redactionCount = 0,
-                    status = "ERROR"
-                )
-            } finally {
-                conn.disconnect()
+                try {
+                    DataOutputStream(conn.outputStream).use { out ->
+                        fun writeField(name: String, value: String) {
+                            out.writeBytes("--$boundary\r\n")
+                            out.writeBytes("Content-Disposition: form-data; name=\"$name\"\r\n\r\n")
+                            out.write(value.toByteArray(Charsets.UTF_8))
+                            out.writeBytes("\r\n")
+                        }
+                        writeField("model", modelName)
+                        writeField("temperature", "0")
+                        if (!languageCode.isNullOrBlank()) {
+                            writeField("language", languageCode)
+                        }
+                        if (hintPrompt.isNotBlank()) {
+                            writeField("prompt", hintPrompt)
+                        }
+                        // WAV audio file part
+                        out.writeBytes("--$boundary\r\n")
+                        out.writeBytes("Content-Disposition: form-data; name=\"file\"; filename=\"clip.wav\"\r\n")
+                        out.writeBytes("Content-Type: audio/wav\r\n\r\n")
+                        FileInputStream(file).use { input ->
+                            input.copyTo(out, bufferSize = 8192)
+                        }
+                        out.writeBytes("\r\n--$boundary--\r\n")
+                        out.flush()
+                    }
+
+                    val code = conn.responseCode
+                    if (code in 200..299) {
+                        val body = BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8)).use { it.readText() }
+                        val text = JSONObject(body).optString("text", "").trim()
+                        logsStore.logNetworkAudit(
+                            provider = "Groq Whisper (Key #${idx + 1})",
+                            model = modelName,
+                            sanitizedPayload = "WAV (${"%.1f".format(durationSec)}s, ${file.length() / 1024} KB) → \"${text.take(120)}\"",
+                            redactionCount = 0,
+                            status = if (idx == 0 && mIdx == 0) "OK" else "FALLBACK"
+                        )
+                        return@withContext text to null
+                    } else {
+                        if (code == 429) {
+                            modelCooldownUntilMs[cooldownKey] = System.currentTimeMillis() + rateLimitCooldownMs
+                        }
+                        val errBody = try {
+                            conn.errorStream?.let { BufferedReader(InputStreamReader(it, Charsets.UTF_8)).use { r -> r.readText() } }.orEmpty()
+                        } catch (_: Exception) {
+                            ""
+                        }
+                        lastError = "HTTP $code ($modelName)"
+                        logsStore.logNetworkAudit(
+                            provider = "Groq Whisper (Key #${idx + 1})",
+                            model = modelName,
+                            sanitizedPayload = "WAV (${"%.1f".format(durationSec)}s) err=${errBody.take(140)}",
+                            redactionCount = 0,
+                            status = if (code == 429) "LIMIT_429" else "ERROR_$code"
+                        )
+                    }
+                } catch (e: Exception) {
+                    lastError = "${e.javaClass.simpleName} ($modelName)"
+                    logsStore.logNetworkAudit(
+                        provider = "Groq Whisper (Key #${idx + 1})",
+                        model = modelName,
+                        sanitizedPayload = "WAV (${"%.1f".format(durationSec)}s) ex=${e.message?.take(120) ?: lastError}",
+                        redactionCount = 0,
+                        status = "ERROR"
+                    )
+                } finally {
+                    conn.disconnect()
+                }
             }
         }
         null to lastError
