@@ -163,11 +163,34 @@ class FreeAiRouter(
                     userMessage = "Say hello."
                 )
                 if (reply != null) {
-                    return@withContext true to "Connected via $modelName! Reply: ${reply.take(60)}"
+                    val whisperNote = if (cfg.type == AiProviderType.GROQ) {
+                        if (checkGroqWhisperModel(cfg.apiKey)) " • Whisper HD: Ready ✓" else " • Whisper HD: Unavailable"
+                    } else ""
+                    return@withContext true to "Connected via $modelName! Reply: ${reply.take(50)}$whisperNote"
                 }
             }
             false to "Could not reach ${cfg.type.displayName}. Check key, internet, or free quota."
         }
+
+    private fun checkGroqWhisperModel(apiKey: String): Boolean {
+        return try {
+            val conn = (URL("https://api.groq.com/openai/v1/models").openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 8000
+                readTimeout = 8000
+                setRequestProperty("Authorization", "Bearer $apiKey")
+            }
+            try {
+                if (conn.responseCode !in 200..299) return false
+                val text = BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8)).use { it.readText() }
+                text.contains("whisper-large-v3-turbo")
+            } finally {
+                conn.disconnect()
+            }
+        } catch (_: Exception) {
+            false
+        }
+    }
 
     private fun callProvider(
         cfg: AiProviderConfig,

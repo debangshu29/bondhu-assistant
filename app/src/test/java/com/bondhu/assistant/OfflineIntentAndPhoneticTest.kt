@@ -5,6 +5,7 @@ import com.bondhu.assistant.actions.ConfirmChoice
 import com.bondhu.assistant.actions.ContactsHelper
 import com.bondhu.assistant.actions.OfflineCommand
 import com.bondhu.assistant.actions.OfflineIntentMatcher
+import com.bondhu.assistant.voice.WavUtils
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -92,5 +93,30 @@ class OfflineIntentAndPhoneticTest {
         assertEquals(ConfirmChoice.NO, BilingualConfirm.parse("thak"))
         assertEquals(ConfirmChoice.NO, BilingualConfirm.parse("no cancel"))
         assertEquals(ConfirmChoice.NO, BilingualConfirm.parse("unknown", "no"))
+    }
+
+    @Test
+    fun buildsValidWavHeaderAndRmsMath() {
+        val header = WavUtils.buildWavHeader(pcmDataSize = 32000, sampleRate = 16000)
+        assertEquals(44, header.size)
+        assertEquals("RIFF", String(header.copyOfRange(0, 4), Charsets.US_ASCII))
+        assertEquals("WAVE", String(header.copyOfRange(8, 12), Charsets.US_ASCII))
+        assertEquals("data", String(header.copyOfRange(36, 40), Charsets.US_ASCII))
+
+        // Silence RMS = 0
+        val silent = ByteArray(320)
+        assertEquals(0.0, WavUtils.computeRms(silent, silent.size), 0.01)
+
+        // Constant +1000 sample (little-endian: 0xE8, 0x03) -> RMS = 1000.0
+        val tone = ByteArray(200)
+        var i = 0
+        while (i < tone.size) {
+            tone[i] = 0xE8.toByte()
+            tone[i + 1] = 0x03.toByte()
+            i += 2
+        }
+        assertEquals(1000.0, WavUtils.computeRms(tone, tone.size), 0.5)
+        assertTrue(WavUtils.levelBars(1000.0, 260.0).contains("▮"))
+        assertEquals("▁▁▁▁", WavUtils.levelBars(0.0, 260.0))
     }
 }

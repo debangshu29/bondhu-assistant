@@ -22,6 +22,7 @@ import com.bondhu.assistant.model.AiProviderType
 import com.bondhu.assistant.model.AssistantUiSnapshot
 import com.bondhu.assistant.model.BondhuState
 import com.bondhu.assistant.model.EmergencyContact
+import com.bondhu.assistant.model.LanguagePref
 import com.bondhu.assistant.model.PendingConfirmation
 import com.bondhu.assistant.notifications.MessageInbox
 import com.bondhu.assistant.reminders.ReminderScheduler
@@ -185,11 +186,30 @@ class BondhuEngine(private val appContext: Context) {
             usingWhisperForSession = false
             handleUserSpeech(text)
         },
-        onFallbackNeeded = { _ ->
-            // Automatically fall back to Android's built-in mic without breaking the user's flow!
+        onNoSpeech = { message ->
             usingWhisperForSession = false
+            _ui.update {
+                it.copy(
+                    state = BondhuState.ERROR,
+                    replyText = message,
+                    heardText = "",
+                    countdownProgress = 0f,
+                    countdownSecondsLeft = 0
+                )
+            }
+            mainHandler.postDelayed({
+                if (_ui.value.state == BondhuState.ERROR) {
+                    _ui.update { it.copy(state = BondhuState.IDLE) }
+                }
+            }, 3500L)
+        },
+        onFallbackNeeded = { reason ->
+            // Log exact reason visibly and fall back smoothly to Android's built-in mic!
+            usingWhisperForSession = false
+            logsStore.logActivity("Whisper fallback ($reason) → phone mic", "OFFLINE")
             mainHandler.post {
                 if (_ui.value.state == BondhuState.LISTENING) {
+                    _ui.update { it.copy(heardText = "Using phone mic ($reason)…") }
                     listener.startListening(if (_ui.value.pendingConfirmation != null) "bn-IN" else null)
                 }
             }
@@ -216,7 +236,13 @@ class BondhuEngine(private val appContext: Context) {
         if (prefs.useGroqWhisper && !prefs.offlineOnlyMode && keys.isNotEmpty()) {
             usingWhisperForSession = true
             val hint = ContactsHelper.readNameHintsForWhisper(appContext, prefs, vaultStore)
-            whisperListener.start(keys, hint)
+            val langCode = when {
+                preferBengali -> "bn"
+                prefs.languagePref == LanguagePref.ENGLISH_ONLY -> "en"
+                prefs.languagePref == LanguagePref.BENGALI_ONLY -> "bn"
+                else -> null // Auto-detect Banglish (Bengali + English mixed)
+            }
+            whisperListener.start(keys, hint, langCode)
         } else {
             usingWhisperForSession = false
             val localeOverride = if (preferBengali) "bn-IN" else null

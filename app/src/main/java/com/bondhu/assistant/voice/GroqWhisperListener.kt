@@ -1,10 +1,15 @@
 package com.bondhu.assistant.voice
 
+import android.Manifest
+import android.annotation.SuppressLint
 import android.content.Context
+import android.content.pm.PackageManager
+import android.media.AudioFormat
+import android.media.AudioRecord
 import android.media.MediaRecorder
-import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import androidx.core.content.ContextCompat
 import com.bondhu.assistant.data.AppLogsStore
 import com.bondhu.assistant.data.AppPrefs
 import com.bondhu.assistant.data.UsageTracker
@@ -19,16 +24,82 @@ import java.io.DataOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.InputStreamReader
+import java.io.RandomAccessFile
 import java.net.HttpURLConnection
 import java.net.URL
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.sqrt
+
+/**
+ * Pure-Kotlin PCM / WAV helpers so unit tests can verify exact math & header bytes.
+ */
+object WavUtils {
+    const val SAMPLE_RATE = 16000
+    const val CHANNELS = 1
+    const val BITS_PER_SAMPLE = 16
+    const val BYTES_PER_SEC = SAMPLE_RATE * CHANNELS * (BITS_PER_SAMPLE / 8) // 32,000 B/s
+
+    fun buildWavHeader(pcmDataSize: Int, sampleRate: Int = SAMPLE_RATE): ByteArray {
+        val totalDataLen = pcmDataSize + 36
+        val byteRate = sampleRate * CHANNELS * (BITS_PER_SAMPLE / 8)
+        val header = ByteArray(44)
+        val buf = ByteBuffer.wrap(header).order(ByteOrder.LITTLE_ENDIAN)
+        buf.put("RIFF".toByteArray(Charsets.US_ASCII))
+        buf.putInt(totalDataLen)
+        buf.put("WAVE".toByteArray(Charsets.US_ASCII))
+        buf.put("fmt ".toByteArray(Charsets.US_ASCII))
+        buf.putInt(16) // Subchunk1Size for PCM
+        buf.putShort(1) // AudioFormat = PCM
+        buf.putShort(CHANNELS.toShort())
+        buf.putInt(sampleRate)
+        buf.putInt(byteRate)
+        buf.putShort((CHANNELS * (BITS_PER_SAMPLE / 8)).toShort()) // BlockAlign
+        buf.putShort(BITS_PER_SAMPLE.toShort())
+        buf.put("data".toByteArray(Charsets.US_ASCII))
+        buf.putInt(pcmDataSize)
+        return header
+    }
+
+    fun computeRms(pcmBytes: ByteArray, lengthBytes: Int): Double {
+        val sampleCount = lengthBytes / 2
+        if (sampleCount <= 0) return 0.0
+        var sumSq = 0.0
+        var i = 0
+        while (i + 1 < lengthBytes) {
+            val lo = pcmBytes[i].toInt() and 0xFF
+            val hi = pcmBytes[i + 1].toInt()
+            val sample = ((hi shl 8) or lo).toShort().toDouble()
+            sumSq += sample * sample
+            i += 2
+        }
+        return sqrt(sumSq / sampleCount)
+    }
+
+    fun levelBars(rms: Double, threshold: Double): String {
+        val safeThresh = threshold.coerceAtLeast(120.0)
+        val ratio = (rms / (safeThresh * 2.5)).coerceIn(0.0, 1.0)
+        return when {
+            ratio < 0.15 -> "▁▁▁▁"
+            ratio < 0.35 -> "▮▁▁▁"
+            ratio < 0.60 -> "▮▮▁▁"
+            ratio < 0.82 -> "▮▮▮▁"
+            else -> "▮▮▮▮"
+        }
+    }
+}
 
 /**
  * High-accuracy Bengali / English / Banglish voice ear powered by Groq `whisper-large-v3-turbo`.
- * - Tiny AAC/M4A clip (~15-30 KB for 5s), near-zero RAM on 4 GB phones
- * - Supports Smart Hybrid pause detection (Fast 2s / Patient 3.5s / Manual 30s + Done ✓)
- * - Passes privacy-safe contact NAME hints (zero phone numbers!) so names spell right
+ *
+ * Uses raw `AudioRecord` (16 kHz mono 16-bit PCM -> WAV) instead of `MediaRecorder`:
+ * - Exact RMS speech detection on 100% of Android phones (never broken `maxAmplitude = 0`!)
+ * - Adaptive noise-floor calibration over the first 0.35s for quiet elderly voices
+ * - Live hearing meter ("Hearing you… ▮▮▯▯") on both Home screen & Floating Bondhu card
+ * - Guaranteed valid WAV header even for short 0.4s "হ্যাঁ"/"না"/"Yes"/"No" replies
  * - Rotates Key #1 -> Backup Key #2 automatically on HTTP 429
- * - Tracks exact calls & audio seconds in UsageTracker + "What Went Online?" audit log
+ * - Logs exact HTTP/error details into "What Went Online?" audit log
  */
 class GroqWhisperListener(
     private val context: Context,
@@ -39,161 +110,361 @@ class GroqWhisperListener(
     private val onStatusText: (String) -> Unit,
     private val onCountdown: (progress: Float, secondsLeft: Int) -> Unit,
     private val onFinalText: (String) -> Unit,
+    private val onNoSpeech: (reason: String) -> Unit,
     private val onFallbackNeeded: (reason: String) -> Unit
 ) {
     private val mainHandler = Handler(Looper.getMainLooper())
-    private var recorder: MediaRecorder? = null
-    private var audioFile: File? = null
-    private var isRecording = false
-    private var startMs = 0L
-    private var lastSpeechMs = 0L
-    private var heardAnySpeech = false
+    private val keepRecording = AtomicBoolean(false)
+    private var recordingThread: Thread? = null
+    private var activeAudioRecord: AudioRecord? = null
     private var activeKeys: List<String> = emptyList()
     private var activeNameHint: String = ""
+    private var activeLanguageCode: String? = null
+    private var sessionToken = 0L
 
     private val maxSessionMs = 30_000L
-    private val speechAmpThreshold = 1400 // Sensitive enough for calm elderly voices
+    private val noSpeechTimeoutMs = 10_000L
+    private val minClipBytes = (WavUtils.BYTES_PER_SEC * 0.35f).toInt() // 0.35s
 
-    private val pollRunnable = object : Runnable {
-        override fun run() {
-            if (!isRecording) return
-            val now = System.currentTimeMillis()
-            val elapsedTotal = now - startMs
-
-            if (elapsedTotal >= maxSessionMs) {
-                finishNow()
-                return
-            }
-
-            val amp = try {
-                recorder?.maxAmplitude ?: 0
-            } catch (_: Exception) {
-                0
-            }
-
-            if (amp >= speechAmpThreshold) {
-                heardAnySpeech = true
-                lastSpeechMs = now
-                onCountdown(0f, 0)
-            } else if (heardAnySpeech && prefs.listeningMode != ListeningMode.MANUAL) {
-                val silentMs = now - lastSpeechMs
-                val timeoutMs = prefs.listeningMode.silenceTimeoutMs
-                val ratio = (silentMs.toFloat() / timeoutMs.toFloat()).coerceIn(0f, 1f)
-                val secLeft = ((timeoutMs - silentMs).coerceAtLeast(0L) / 1000L + 1L).toInt()
-                onCountdown(ratio, secLeft)
-                if (silentMs >= timeoutMs && elapsedTotal >= 1200L) {
-                    finishNow()
-                    return
-                }
-            }
-            mainHandler.postDelayed(this, 100L)
-        }
-    }
-
-    fun start(keys: List<String>, nameHintPrompt: String) {
+    @SuppressLint("MissingPermission")
+    fun start(keys: List<String>, nameHintPrompt: String, languageCode: String? = null) {
         mainHandler.post {
-            cancel()
+            stopRecordingOnly(deleteFile = true)
+            val myToken = ++sessionToken
+
+            val hasMic = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.RECORD_AUDIO
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!hasMic) {
+                onNoSpeech("Microphone permission is off. Please allow Microphone for Bondhu.")
+                return@post
+            }
+
             activeKeys = keys.map { it.trim() }.filter { it.isNotBlank() }
             activeNameHint = nameHintPrompt.take(400)
+            activeLanguageCode = languageCode?.trim()?.takeIf { it.isNotBlank() }
             if (activeKeys.isEmpty()) {
                 onFallbackNeeded("No Groq key configured")
                 return@post
             }
 
-            val file = File(context.cacheDir, "bondhu_voice_clip.m4a")
+            val recorder = createBestAudioRecord()
+            if (recorder == null) {
+                onFallbackNeeded("Microphone unavailable or busy")
+                return@post
+            }
+
+            val file = File(context.cacheDir, "bondhu_voice_clip.wav")
             if (file.exists()) file.delete()
-            audioFile = file
 
+            activeAudioRecord = recorder
+            keepRecording.set(true)
+            onStatusText("Listening (HD Whisper)… ▁▁▁▁")
+            onCountdown(0f, 0)
+
+            val thread = Thread({
+                recordLoop(
+                    token = myToken,
+                    recorder = recorder,
+                    wavFile = file
+                )
+            }, "BondhuWhisperRec")
+            recordingThread = thread
+            thread.start()
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun createBestAudioRecord(): AudioRecord? {
+        val minBuf = AudioRecord.getMinBufferSize(
+            WavUtils.SAMPLE_RATE,
+            AudioFormat.CHANNEL_IN_MONO,
+            AudioFormat.ENCODING_PCM_16BIT
+        )
+        if (minBuf <= 0) return null
+        val bufferSize = maxOf(minBuf * 2, 6400)
+
+        val sources = listOf(
+            MediaRecorder.AudioSource.VOICE_RECOGNITION,
+            MediaRecorder.AudioSource.MIC
+        )
+        for (src in sources) {
             try {
-                val mr = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    MediaRecorder(context)
-                } else {
-                    @Suppress("DEPRECATION")
-                    MediaRecorder()
+                val ar = AudioRecord(
+                    src,
+                    WavUtils.SAMPLE_RATE,
+                    AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT,
+                    bufferSize
+                )
+                if (ar.state == AudioRecord.STATE_INITIALIZED) {
+                    ar.startRecording()
+                    if (ar.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
+                        return ar
+                    }
                 }
-                mr.setAudioSource(MediaRecorder.AudioSource.MIC)
-                mr.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
-                mr.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
-                mr.setAudioSamplingRate(16000)
-                mr.setAudioEncodingBitRate(32000) // ~4 KB/sec — super fast upload on SIM data!
-                mr.setOutputFile(file.absolutePath)
-                mr.prepare()
-                mr.start()
-
-                recorder = mr
-                isRecording = true
-                startMs = System.currentTimeMillis()
-                lastSpeechMs = startMs
-                heardAnySpeech = false
-                onStatusText("Listening (HD Whisper)… speak naturally")
-                onCountdown(0f, 0)
-                mainHandler.post(pollRunnable)
+                ar.release()
             } catch (_: Exception) {
-                cancel()
-                onFallbackNeeded("Microphone busy")
+                // Try next audio source
+            }
+        }
+        return null
+    }
+
+    private fun recordLoop(token: Long, recorder: AudioRecord, wavFile: File) {
+        val startMs = System.currentTimeMillis()
+        var lastSpeechMs = startMs
+        var heardAnySpeech = false
+        var consecutiveSpeechFrames = 0
+        var lastUiUpdateMs = 0L
+        var peakRms = 0.0
+        var calibrationSum = 0.0
+        var calibrationCount = 0
+        var noiseFloor = 120.0
+        var pcmBytesWritten = 0
+        var autoFinishReason: String? = null // null = user tapped Done or speech ended
+
+        val buf = ByteArray(3200) // 100 ms of 16 kHz mono 16-bit PCM
+        var raf: RandomAccessFile? = null
+
+        try {
+            raf = RandomAccessFile(wavFile, "rw")
+            raf.write(WavUtils.buildWavHeader(0))
+
+            while (keepRecording.get()) {
+                val read = recorder.read(buf, 0, buf.size)
+                if (read > 0) {
+                    raf.write(buf, 0, read)
+                    pcmBytesWritten += read
+
+                    val rms = WavUtils.computeRms(buf, read)
+                    if (rms > peakRms) peakRms = rms
+
+                    val now = System.currentTimeMillis()
+                    val elapsed = now - startMs
+
+                    // Calibrate quiet room noise floor over the first 350 ms
+                    if (elapsed < 350L) {
+                        if (rms < 5000.0) {
+                            calibrationSum += rms
+                            calibrationCount++
+                            noiseFloor = (calibrationSum / calibrationCount).coerceIn(50.0, 900.0)
+                        }
+                    } else {
+                        val threshold = maxOf(noiseFloor * 2.5, 260.0).coerceAtMost(2200.0)
+                        val isSpeechFrame = rms >= threshold
+
+                        if (isSpeechFrame) {
+                            consecutiveSpeechFrames++
+                            if (consecutiveSpeechFrames >= 2 || rms >= threshold * 1.6) {
+                                heardAnySpeech = true
+                            }
+                            lastSpeechMs = now
+                            mainHandler.post {
+                                if (token == sessionToken) onCountdown(0f, 0)
+                            }
+                        } else {
+                            consecutiveSpeechFrames = 0
+                        }
+
+                        if (now - lastUiUpdateMs >= 140L) {
+                            lastUiUpdateMs = now
+                            val bars = WavUtils.levelBars(rms, threshold)
+                            val label = if (heardAnySpeech) {
+                                "Hearing you… $bars"
+                            } else {
+                                "Listening (HD Whisper)… $bars"
+                            }
+                            mainHandler.post {
+                                if (token == sessionToken && keepRecording.get()) {
+                                    onStatusText(label)
+                                }
+                            }
+                        }
+
+                        if (elapsed >= maxSessionMs) {
+                            keepRecording.set(false)
+                            break
+                        }
+
+                        if (heardAnySpeech && prefs.listeningMode != ListeningMode.MANUAL) {
+                            val silentMs = now - lastSpeechMs
+                            val timeoutMs = prefs.listeningMode.silenceTimeoutMs
+                            val ratio = (silentMs.toFloat() / timeoutMs.toFloat()).coerceIn(0f, 1f)
+                            val secLeft = ((timeoutMs - silentMs).coerceAtLeast(0L) / 1000L + 1L).toInt()
+                            mainHandler.post {
+                                if (token == sessionToken && keepRecording.get()) {
+                                    onCountdown(ratio, secLeft)
+                                }
+                            }
+                            if (silentMs >= timeoutMs && elapsed >= 1200L) {
+                                keepRecording.set(false)
+                                break
+                            }
+                        } else if (!heardAnySpeech && elapsed >= noSpeechTimeoutMs) {
+                            autoFinishReason = "NO_SPEECH"
+                            keepRecording.set(false)
+                            break
+                        }
+                    }
+                } else if (read < 0) {
+                    autoFinishReason = "MIC_READ_ERR_$read"
+                    keepRecording.set(false)
+                    break
+                }
+            }
+
+            // Patch exact WAV data size in header
+            raf.seek(0)
+            raf.write(WavUtils.buildWavHeader(pcmBytesWritten))
+        } catch (e: Exception) {
+            autoFinishReason = "MIC_EX_${e.javaClass.simpleName}"
+        } finally {
+            try {
+                raf?.close()
+            } catch (_: Exception) {
+            }
+            try {
+                if (recorder.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
+                    recorder.stop()
+                }
+            } catch (_: Exception) {
+            }
+            try {
+                recorder.release()
+            } catch (_: Exception) {
+            }
+            if (activeAudioRecord === recorder) activeAudioRecord = null
+        }
+
+        // If cancelled or superseded by a new session, discard silently
+        if (token != sessionToken) {
+            wavFile.delete()
+            return
+        }
+
+        mainHandler.post { onCountdown(0f, 0) }
+
+        if (autoFinishReason != null && autoFinishReason != "NO_SPEECH") {
+            wavFile.delete()
+            mainHandler.post {
+                if (token == sessionToken) {
+                    onFallbackNeeded("Mic error ($autoFinishReason)")
+                }
+            }
+            return
+        }
+
+        if (autoFinishReason == "NO_SPEECH") {
+            wavFile.delete()
+            val peakInt = peakRms.toInt()
+            logsStore.logActivity(
+                "Whisper heard no speech (peak RMS=$peakInt, floor=${noiseFloor.toInt()})",
+                "OFFLINE"
+            )
+            mainHandler.post {
+                if (token == sessionToken) {
+                    onNoSpeech(
+                        if (peakInt < 40) {
+                            "মাইক থেকে কোনো আওয়াজ আসছে না। অন্য অ্যাপ মাইক ব্যবহার করছে কি দেখুন।"
+                        } else {
+                            "আমি কিছু শুনতে পাইনি। আবার ট্যাপ করে একটু জোরে বলুন।"
+                        }
+                    )
+                }
+            }
+            return
+        }
+
+        if (pcmBytesWritten < minClipBytes || !wavFile.exists()) {
+            wavFile.delete()
+            mainHandler.post {
+                if (token == sessionToken) {
+                    onNoSpeech("খুব ছোট ক্লিপ — আবার ট্যাপ করে বলুন।")
+                }
+            }
+            return
+        }
+
+        val durationSec = pcmBytesWritten.toFloat() / WavUtils.BYTES_PER_SEC.toFloat()
+        val keysSnapshot = activeKeys
+        val promptSnapshot = activeNameHint
+        val langSnapshot = activeLanguageCode
+
+        mainHandler.post {
+            if (token == sessionToken) onStatusText("Understanding speech…")
+        }
+
+        scope.launch {
+            val (transcript, errorMsg) = transcribeWithGroq(
+                file = wavFile,
+                keys = keysSnapshot,
+                hintPrompt = promptSnapshot,
+                languageCode = langSnapshot,
+                durationSec = durationSec
+            )
+            wavFile.delete()
+            if (token != sessionToken) return@launch
+            if (!transcript.isNullOrBlank()) {
+                usageTracker.recordWhisper(durationSec)
+                onFinalText(transcript.trim())
+            } else if (transcript != null && transcript.isBlank()) {
+                onNoSpeech("কথাটি বোঝা যায়নি — আবার ট্যাপ করে একটু পরিষ্কারভাবে বলুন।")
+            } else {
+                onFallbackNeeded(errorMsg ?: "Groq Whisper failed")
             }
         }
     }
 
     fun finishNow() {
         mainHandler.post {
-            if (!isRecording) return@post
-            val durationSec = ((System.currentTimeMillis() - startMs).coerceAtLeast(500L)) / 1000f
-            val file = stopRecorderKeepFile()
-            onCountdown(0f, 0)
-
-            if (file == null || !file.exists() || file.length() < 800L) {
-                file?.delete()
-                onFallbackNeeded("Clip too short")
-                return@post
-            }
-
-            onStatusText("Understanding speech…")
-            val keysSnapshot = activeKeys
-            val promptSnapshot = activeNameHint
-
-            scope.launch {
-                val (transcript, errorMsg) = transcribeWithGroq(file, keysSnapshot, promptSnapshot, durationSec)
-                file.delete()
-                if (!transcript.isNullOrBlank()) {
-                    usageTracker.recordWhisper(durationSec)
-                    onFinalText(transcript.trim())
-                } else {
-                    onFallbackNeeded(errorMsg ?: "Groq Whisper failed")
-                }
-            }
+            if (!keepRecording.get()) return@post
+            // Setting keepRecording=false lets recordLoop cleanly close WAV header & upload immediately!
+            keepRecording.set(false)
         }
     }
 
     fun cancel() {
         mainHandler.post {
-            val f = stopRecorderKeepFile()
-            f?.delete()
+            sessionToken++
+            stopRecordingOnly(deleteFile = true)
             onCountdown(0f, 0)
         }
     }
 
-    private fun stopRecorderKeepFile(): File? {
-        isRecording = false
-        mainHandler.removeCallbacks(pollRunnable)
-        try {
-            recorder?.stop()
-        } catch (_: Exception) {
+    private fun stopRecordingOnly(deleteFile: Boolean) {
+        keepRecording.set(false)
+        val t = recordingThread
+        recordingThread = null
+        if (t != null && t.isAlive) {
+            try {
+                t.join(350L)
+            } catch (_: Exception) {
+            }
         }
         try {
-            recorder?.release()
+            activeAudioRecord?.let {
+                if (it.recordingState == AudioRecord.RECORDSTATE_RECORDING) it.stop()
+                it.release()
+            }
         } catch (_: Exception) {
         }
-        recorder = null
-        val f = audioFile
-        audioFile = null
-        return f
+        activeAudioRecord = null
+        if (deleteFile) {
+            try {
+                val f = File(context.cacheDir, "bondhu_voice_clip.wav")
+                if (f.exists()) f.delete()
+            } catch (_: Exception) {
+            }
+        }
     }
 
     private suspend fun transcribeWithGroq(
         file: File,
         keys: List<String>,
         hintPrompt: String,
+        languageCode: String?,
         durationSec: Float
     ): Pair<String?, String?> = withContext(Dispatchers.IO) {
         var lastError = "Failed"
@@ -203,7 +474,7 @@ class GroqWhisperListener(
             val conn = (url.openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
                 connectTimeout = 10_000
-                readTimeout = 20_000
+                readTimeout = 25_000
                 doOutput = true
                 setRequestProperty("Authorization", "Bearer $key")
                 setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
@@ -218,13 +489,16 @@ class GroqWhisperListener(
                     }
                     writeField("model", "whisper-large-v3-turbo")
                     writeField("temperature", "0")
+                    if (!languageCode.isNullOrBlank()) {
+                        writeField("language", languageCode)
+                    }
                     if (hintPrompt.isNotBlank()) {
                         writeField("prompt", hintPrompt)
                     }
-                    // Audio file part
+                    // WAV audio file part
                     out.writeBytes("--$boundary\r\n")
-                    out.writeBytes("Content-Disposition: form-data; name=\"file\"; filename=\"clip.m4a\"\r\n")
-                    out.writeBytes("Content-Type: audio/mp4\r\n\r\n")
+                    out.writeBytes("Content-Disposition: form-data; name=\"file\"; filename=\"clip.wav\"\r\n")
+                    out.writeBytes("Content-Type: audio/wav\r\n\r\n")
                     FileInputStream(file).use { input ->
                         input.copyTo(out, bufferSize = 8192)
                     }
@@ -239,23 +513,35 @@ class GroqWhisperListener(
                     logsStore.logNetworkAudit(
                         provider = "Groq Whisper (Key #${idx + 1})",
                         model = "whisper-large-v3-turbo",
-                        sanitizedPayload = "Audio clip (${"%.1f".format(durationSec)}s) → \"${text.take(120)}\"",
+                        sanitizedPayload = "WAV (${"%.1f".format(durationSec)}s, ${file.length() / 1024} KB) → \"${text.take(120)}\"",
                         redactionCount = 0,
                         status = if (idx == 0) "OK" else "FALLBACK"
                     )
                     return@withContext text to null
                 } else {
+                    val errBody = try {
+                        conn.errorStream?.let { BufferedReader(InputStreamReader(it, Charsets.UTF_8)).use { r -> r.readText() } }.orEmpty()
+                    } catch (_: Exception) {
+                        ""
+                    }
                     lastError = "HTTP $code"
                     logsStore.logNetworkAudit(
                         provider = "Groq Whisper (Key #${idx + 1})",
                         model = "whisper-large-v3-turbo",
-                        sanitizedPayload = "Audio clip (${"%.1f".format(durationSec)}s)",
+                        sanitizedPayload = "WAV (${"%.1f".format(durationSec)}s) err=${errBody.take(140)}",
                         redactionCount = 0,
                         status = if (code == 429) "LIMIT_429" else "ERROR_$code"
                     )
                 }
             } catch (e: Exception) {
                 lastError = e.javaClass.simpleName
+                logsStore.logNetworkAudit(
+                    provider = "Groq Whisper (Key #${idx + 1})",
+                    model = "whisper-large-v3-turbo",
+                    sanitizedPayload = "WAV (${"%.1f".format(durationSec)}s) ex=${e.message?.take(120) ?: lastError}",
+                    redactionCount = 0,
+                    status = "ERROR"
+                )
             } finally {
                 conn.disconnect()
             }
