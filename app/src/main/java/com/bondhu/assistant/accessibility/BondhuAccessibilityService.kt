@@ -13,6 +13,7 @@ enum class PendingGoalType {
     WA_SEND_MESSAGE,
     WA_VOICE_CALL,
     WA_VIDEO_CALL,
+    YT_PLAY_FIRST,
     FILL_AND_SUBMIT_OTP
 }
 
@@ -96,6 +97,16 @@ class BondhuAccessibilityService : AccessibilityService() {
                 }
             }
 
+            PendingGoalType.YT_PLAY_FIRST -> {
+                if (pkg != "com.google.android.youtube") return
+                // Click the first real video result item inside YouTube search results
+                val clicked = clickFirstYouTubeVideo(root)
+                if (clicked) {
+                    activeGoal = null
+                    lastActionMs = now
+                }
+            }
+
             PendingGoalType.FILL_AND_SUBMIT_OTP -> {
                 // Only run after explicit user YES confirmation; tries first editable OTP field + Submit/Verify
                 val otp = goal.payload
@@ -115,6 +126,27 @@ class BondhuAccessibilityService : AccessibilityService() {
 
     override fun onInterrupt() {
         activeGoal = null
+    }
+
+    private fun clickFirstYouTubeVideo(root: AccessibilityNodeInfo): Boolean {
+        val q = ArrayDeque<AccessibilityNodeInfo>()
+        q.add(root)
+        while (q.isNotEmpty()) {
+            val n = q.removeFirst()
+            val desc = n.contentDescription?.toString().orEmpty()
+            // YouTube search video cards have rich content descriptions mentioning "play video", "minutes", "seconds", or "views"
+            if (n.isClickable && desc.length > 25 && (
+                    desc.contains("minute", ignoreCase = true) ||
+                        desc.contains("second", ignoreCase = true) ||
+                        desc.contains("views", ignoreCase = true) ||
+                        desc.contains("Go to channel", ignoreCase = true)
+                    )
+            ) {
+                if (n.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
+            }
+            for (i in 0 until n.childCount) n.getChild(i)?.let { q.add(it) }
+        }
+        return false
     }
 
     private fun fillOtpInput(root: AccessibilityNodeInfo, otp: String): Boolean {

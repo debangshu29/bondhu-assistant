@@ -14,10 +14,39 @@ data class ResolvedContact(
 )
 
 /**
- * Strictly on-device contact lookup.
- * Contact names and phone numbers are NEVER uploaded to any AI server.
+ * Strictly on-device contact lookup with Bengali-script -> Latin fuzzy matching!
+ * Works for ANY contact saved on the phone — zero hardcoded names, zero cloud uploads.
  */
 object ContactsHelper {
+
+    fun matchesName(candidateName: String, rawQuery: String): Boolean {
+        val cLow = candidateName.trim().lowercase()
+        val qLow = rawQuery.trim().lowercase()
+        if (cLow.isBlank() || qLow.isBlank()) return false
+
+        // 1. Direct case-insensitive match
+        if (cLow == qLow || cLow.contains(qLow) || qLow.contains(cLow)) return true
+
+        // 2. Bengali-script -> Latin phonetic match (e.g. "রাহুল" -> "rahul" matches "Rahul", "মা" -> "ma" matches "Maa")
+        val qLat = if (BengaliPhonetic.containsBengali(qLow)) BengaliPhonetic.toLatin(qLow) else qLow
+        val cLat = if (BengaliPhonetic.containsBengali(cLow)) BengaliPhonetic.toLatin(cLow) else cLow
+        if (qLat.length >= 2 && (cLat == qLat || cLat.contains(qLat) || qLat.contains(cLat))) return true
+
+        // 3. Consonant-skeleton match (handles spelling differences like Maa/Ma, Rahul/Rahool, Debu/Deb)
+        val qSkel = BengaliPhonetic.skeleton(qLat)
+        val cSkel = BengaliPhonetic.skeleton(cLat)
+        if (qSkel.length >= 2 && cSkel == qSkel) return true
+        // Single-consonant kinship check (e.g. "মা" -> "m" matches "Maa"/"Ma"/"Mom", "বাবা" -> "bb" matches "Baba")
+        if (qLat in setOf("ma", "maa", "m") && cLat in setOf("ma", "maa", "mom", "mother", "amma", "ammi")) return true
+        if (qLat in setOf("baba", "bab") && cLat in setOf("baba", "dad", "father", "papa", "abba")) return true
+
+        // Word-level match (e.g. "Rahul" matches "Rahul Roy")
+        val cWords = cLat.split(" ").filter { it.isNotBlank() }
+        if (qLat.length >= 2 && cWords.any { it == qLat || (qSkel.length >= 2 && BengaliPhonetic.skeleton(it) == qSkel) }) {
+            return true
+        }
+        return false
+    }
 
     fun findByName(
         context: Context,
@@ -28,23 +57,22 @@ object ContactsHelper {
         val clean = query.trim().lowercase()
         if (clean.isBlank()) return null
 
-        // 1. Check Emergency Family Contact first
-        val emName = prefs.emergencyContactName.trim()
-        val emPhone = prefs.emergencyContactPhone.trim()
-        if (emPhone.isNotBlank() && (
-                emName.lowercase().contains(clean) ||
-                    clean.contains(emName.lowercase()) ||
-                    clean in setOf("family", "home", "ফ্যামিলি", "বাড়ি")
-                )
-        ) {
-            return ResolvedContact(emName.ifBlank { "Family" }, emPhone)
+        // 1. Check Priority Emergency Contacts first
+        val emergencyList = vaultStore.loadEmergencyContacts(
+            prefs.emergencyContactName,
+            prefs.emergencyContactPhone
+        )
+        for (ec in emergencyList) {
+            if (matchesName(ec.name, clean) ||
+                clean in setOf("family", "home", "ফ্যামিলি", "বাড়ি")
+            ) {
+                return ResolvedContact(ec.name, ec.phone)
+            }
         }
 
         // 2. Check Offline Encrypted Vault phone entries
         val vaultPhones = vaultStore.loadEntries().filter { it.category == "PHONE" }
-        vaultPhones.firstOrNull {
-            it.label.lowercase().contains(clean) || clean.contains(it.label.lowercase())
-        }?.let {
+        vaultPhones.firstOrNull { matchesName(it.label, clean) }?.let {
             return ResolvedContact(it.label, it.secretValue)
         }
 
@@ -59,7 +87,8 @@ object ContactsHelper {
             ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
             ContactsContract.CommonDataKinds.Phone.NUMBER
         )
-        var bestMatch: ResolvedContact? = null
+        var exactMatch: ResolvedContact? = null
+        var fuzzyMatch: ResolvedContact? = null
         try {
             context.contentResolver.query(
                 ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
@@ -74,16 +103,18 @@ object ContactsHelper {
                     val name = cursor.getString(nameIdx)?.trim().orEmpty()
                     val num = cursor.getString(numIdx)?.trim().orEmpty()
                     if (name.isBlank() || num.isBlank()) continue
-                    val nLow = name.lowercase()
-                    if (nLow == clean) return ResolvedContact(name, num)
-                    if (bestMatch == null && (nLow.contains(clean) || clean.contains(nLow))) {
-                        bestMatch = ResolvedContact(name, num)
+                    if (name.equals(clean, ignoreCase = true)) {
+                        exactMatch = ResolvedContact(name, num)
+                        break
+                    }
+                    if (fuzzyMatch == null && matchesName(name, clean)) {
+                        fuzzyMatch = ResolvedContact(name, num)
                     }
                 }
             }
         } catch (_: Exception) {
         }
-        return bestMatch
+        return exactMatch ?: fuzzyMatch
     }
 
     /** Formats a phone number for WhatsApp `api.whatsapp.com/send?phone=...` (defaults India +91 for 10 digits). */

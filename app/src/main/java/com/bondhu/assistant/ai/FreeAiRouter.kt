@@ -312,6 +312,13 @@ class FreeAiRouter(
             - Keep answers short (1 to 3 clear sentences) so they are easy to listen to aloud.
             - No markdown, no asterisks, no bullet symbols.
             - Be warm, respectful, calm, and reassuring.
+            - NEVER pretend you opened an app, made a call, played music, or sent a message!
+            - If the user wants a phone action, reply with ONLY one single line starting with ACTION:
+              * Phone call: ACTION:CALL|<contact name>
+              * WhatsApp message: ACTION:WA_SEND|<contact name>|<message text>
+              * WhatsApp voice/video call: ACTION:WA_CALL|<contact name>|voice  (or video)
+              * Play music/video on YouTube: ACTION:YT_PLAY|<song or query>
+              * Open an app (phone, whatsapp, youtube, camera, gallery, wifi, settings): ACTION:OPEN_APP|<app name>
             - Never ask the user to read aloud their OTP, bank PIN, CVV, or Aadhaar number.
             - If the user asks about booking, ordering, or card payment, politely remind them that those helper steps are coming in the next phase and offer to call family if they need help right now.
         """.trimIndent()

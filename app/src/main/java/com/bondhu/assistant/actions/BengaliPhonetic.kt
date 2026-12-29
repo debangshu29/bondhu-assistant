@@ -1,0 +1,140 @@
+package com.bondhu.assistant.actions
+
+/**
+ * Lightweight, zero-dependency Bengali-script -> Latin phonetic helper.
+ * Lets offline commands and contact matching work for ANY name (not hardcoded!),
+ * even when Android speech recognition transcribes spoken English/Banglish in Bengali script
+ * (e.g. "কল রাহুল" -> "kal rahul" matches "Rahul", "মেসেজ দিদি" -> matches "Didi").
+ */
+object BengaliPhonetic {
+
+    private val INDEPENDENT_VOWELS = mapOf(
+        'অ' to "o", 'আ' to "a", 'ই' to "i", 'ঈ' to "i",
+        'উ' to "u", 'ঊ' to "u", 'ঋ' to "ri", 'এ' to "e",
+        'ঐ' to "oi", 'ও' to "o", 'ঔ' to "ou"
+    )
+
+    private val VOWEL_SIGNS = mapOf(
+        'া' to "a", 'ি' to "i", 'ী' to "i", 'ু' to "u", 'ূ' to "u",
+        'ৃ' to "ri", 'ে' to "e", 'ৈ' to "oi", 'ো' to "o", 'ৌ' to "ou"
+    )
+
+    private val CONSONANTS = mapOf(
+        'ক' to "k", 'খ' to "kh", 'গ' to "g", 'ঘ' to "gh", 'ঙ' to "ng",
+        'চ' to "ch", 'ছ' to "chh", 'জ' to "j", 'ঝ' to "jh", 'ঞ' to "n",
+        'ট' to "t", 'ঠ' to "th", 'ড' to "d", 'ঢ' to "dh", 'ণ' to "n",
+        'ত' to "t", 'থ' to "th", 'দ' to "d", 'ধ' to "dh", 'ন' to "n",
+        'প' to "p", 'ফ' to "f", 'ব' to "b", 'ভ' to "bh", 'ম' to "m",
+        'য' to "j", 'র' to "r", 'ল' to "l", 'শ' to "sh", 'ষ' to "sh",
+        'স' to "s", 'হ' to "h", 'ড়' to "r", 'ঢ়' to "rh", 'য়' to "y",
+        'ৎ' to "t", 'ং' to "ng", 'ঃ' to "", 'ঁ' to ""
+    )
+
+    fun containsBengali(text: String): Boolean =
+        text.any { it in '\u0980'..'\u09FF' }
+
+    /** Transliterates Bengali script roughly into lowercase Latin letters for fuzzy matching. */
+    fun toLatin(text: String): String {
+        // Normalize decomposed nukta forms (e.g. ড + \u09BC -> ড়) before char loop
+        val clean = text
+            .replace("\u09A1\u09BC", "\u09DC")
+            .replace("\u09A2\u09BC", "\u09DD")
+            .replace("\u09AF\u09BC", "\u09DF")
+        val sb = StringBuilder(clean.length * 2)
+        var i = 0
+        while (i < clean.length) {
+            val ch = clean[i]
+            when {
+                ch == '্' -> { /* virama suppresses inherent vowel */ }
+                INDEPENDENT_VOWELS.containsKey(ch) -> sb.append(INDEPENDENT_VOWELS.getValue(ch))
+                CONSONANTS.containsKey(ch) -> {
+                    sb.append(CONSONANTS.getValue(ch))
+                    val next = clean.getOrNull(i + 1)
+                    when {
+                        next != null && VOWEL_SIGNS.containsKey(next) -> {
+                            sb.append(VOWEL_SIGNS.getValue(next))
+                            i++
+                        }
+                        next == '্' -> {
+                            // Handle ya-phala (e.g. ন্যা -> nya, ম্যা -> mya, ক্যা -> kya)
+                            val afterVirama = clean.getOrNull(i + 2)
+                            if (afterVirama == 'য') {
+                                sb.append('y')
+                                i += 2
+                            } else {
+                                i++
+                            }
+                        }
+                        next != null && (CONSONANTS.containsKey(next) || INDEPENDENT_VOWELS.containsKey(next)) -> {
+                            sb.append('a')
+                        }
+                    }
+                }
+                VOWEL_SIGNS.containsKey(ch) -> sb.append(VOWEL_SIGNS.getValue(ch))
+                ch == '।' -> sb.append(' ')
+                else -> sb.append(ch.lowercaseChar())
+            }
+            i++
+        }
+        return sb.toString().replace(Regex("\\s+"), " ").trim()
+    }
+
+    /** Consonant-skeleton fingerprint (keeps repeated letters like Baba/Dada/Didi/Ananya distinct!). */
+    fun skeleton(latinOrRaw: String): String {
+        val lat = if (containsBengali(latinOrRaw)) toLatin(latinOrRaw) else latinOrRaw.lowercase()
+        return lat
+            .replace("ph", "f")
+            .replace("bh", "b")
+            .replace("kh", "k")
+            .replace("gh", "g")
+            .replace("th", "t")
+            .replace("dh", "d")
+            .replace("sh", "s")
+            .replace("ee", "i")
+            .replace("oo", "u")
+            .replace(Regex("[aeiouhyw]"), "")
+            .replace(Regex("[^a-z0-9]"), "")
+    }
+
+    /** Common Bengali-script English command words normalized back to English for matching. */
+    fun normalizeBengaliCommands(raw: String): String {
+        var s = raw
+        val replacements = listOf(
+            "ওপেন" to "open",
+            "ফোন" to "phone",
+            "কল" to "call",
+            "ডায়াল" to "dial",
+            "মেসেজ" to "message",
+            "ম্যাসেজ" to "message",
+            "হোয়াটসঅ্যাপ" to "whatsapp",
+            "হোয়াটস্যাপ" to "whatsapp",
+            "ইউটিউব" to "youtube",
+            "অ্যান্ড" to "and",
+            "এন্ড" to "and",
+            "প্লে" to "play",
+            "মিউজিক" to "music",
+            "সং" to "song",
+            "গান" to "song",
+            "সার্চ" to "search",
+            "ভিডিও" to "video",
+            "সেন্ড" to "send",
+            "ভলিউম" to "volume",
+            "সাউন্ড" to "sound",
+            "ওয়াইফাই" to "wifi",
+            "ক্যামেরা" to "camera",
+            "গ্যালারি" to "gallery",
+            "ফটো" to "photos",
+            "সেটিংস" to "settings",
+            "ক্যালকুলেটর" to "calculator",
+            "হ্যালো" to "hello",
+            "হাই" to "hi",
+            "ওটিপি" to "otp",
+            "ফিল" to "fill",
+            "এন্টার" to "enter"
+        )
+        for ((bn, en) in replacements) {
+            s = s.replace(bn, en)
+        }
+        return s
+    }
+}

@@ -12,6 +12,7 @@ sealed class OfflineCommand {
     data object OpenDisplayTextSize : OfflineCommand()
     data object OpenGallery : OfflineCommand()
     data object OpenCamera : OfflineCommand()
+    data object OpenPhoneApp : OfflineCommand()
     data object OpenSettings : OfflineCommand()
     data class OpenApp(val packageName: String, val friendlyName: String) : OfflineCommand()
     data class PlayYouTube(val query: String) : OfflineCommand()
@@ -30,7 +31,8 @@ sealed class OfflineCommand {
 
 /**
  * Fast Bengali / English / Banglish offline intent matcher.
- * Handles everyday requests in ~1 ms with ZERO internet, ZERO API cost, and ZERO extra RAM.
+ * Normalizes Bengali-script command words (e.g. "কল রাহুল" -> "call রাহুল", "ওপেন ফোন" -> "open phone")
+ * so spoken commands execute 100% LOCALLY on the phone regardless of which script Google Speech chose!
  */
 object OfflineIntentMatcher {
 
@@ -40,8 +42,14 @@ object OfflineIntentMatcher {
     )
 
     fun match(input: String): OfflineCommand? {
-        val raw = input.trim()
-        if (raw.isBlank()) return null
+        val rawOrig = input.trim()
+        if (rawOrig.isBlank()) return null
+
+        // Normalize Bengali-script English words ("ওপেন ফোন" -> "open phone", "কল মা" -> "call মা")
+        val raw = BengaliPhonetic.normalizeBengaliCommands(rawOrig)
+            .replace(Regex("[।,?!]+"), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
         val t = raw.lowercase(Locale.ROOT)
 
         // Cancel / stop commands (checked first!)
@@ -50,7 +58,7 @@ object OfflineIntentMatcher {
         }
 
         // OTP helper ("fill otp", "enter otp", "ওটিপি বসাও")
-        if (hasAny(t, "fill otp", "enter otp", "put otp", "use otp", "submit otp", "otp বসাও", "ওটিপি বসাও", "ওটিপি দাও", "ওটিপি এন্টার")) {
+        if (hasAny(t, "fill otp", "enter otp", "put otp", "use otp", "submit otp", "otp বসাও", "otp দাও", "otp এন্টার")) {
             return OfflineCommand.FillOtp
         }
 
@@ -63,10 +71,10 @@ object OfflineIntentMatcher {
         }
 
         // Volume
-        if (hasAny(t, "volume up", "louder", "increase volume", "সাউন্ড বাড়াও", "ভলিউম বাড়াও", "আওয়াজ বাড়াও", "জোরে করো")) {
+        if (hasAny(t, "volume up", "louder", "increase volume", "সাউন্ড বাড়াও", "volume বাড়াও", "আওয়াজ বাড়াও", "জোরে করো")) {
             return OfflineCommand.AdjustVolume(AudioManager.ADJUST_RAISE)
         }
-        if (hasAny(t, "volume down", "quieter", "decrease volume", "সাউন্ড কমাও", "ভলিউম কমাও", "আওয়াজ কমাও", "আস্তে করো")) {
+        if (hasAny(t, "volume down", "quieter", "decrease volume", "সাউন্ড কমাও", "volume কমাও", "আওয়াজ কমাও", "আস্তে করো")) {
             return OfflineCommand.AdjustVolume(AudioManager.ADJUST_LOWER)
         }
         if (hasAny(t, "mute", "silent", "চুপ", "মিউট", "সাইলেন্ট")) {
@@ -85,62 +93,79 @@ object OfflineIntentMatcher {
             val q = m.groupValues[1].trim()
             if (q.isNotBlank()) return OfflineCommand.PlayYouTube(q)
         }
-        Regex("""(?i)^youtube\s+(?:play|search)\s+(.+)""").find(raw)?.let { m ->
+        Regex("""(?i)^youtube\s+(?:play|search|music|song)\s+(.+)""").find(raw)?.let { m ->
             val q = m.groupValues[1].trim()
             if (q.isNotBlank()) return OfflineCommand.PlayYouTube(q)
         }
-        if (hasAny(t, "ইউটিউবে", "গান চালাও", "youtube এ")) {
+        if (hasAny(t, "youtube এ", "ইউটিউবে") && hasAny(t, "play", "song", "music", "চালাও", "খোঁজো", "সার্চ")) {
             val q = raw
-                .replace(Regex("""(?i)(ইউটিউবে|youtube এ|গান চালাও|চালাও|খোঁজো|সার্চ করো|play)"""), " ")
+                .replace(Regex("""(?i)(ইউটিউবে|youtube এ|song|চালাও|খোঁজো|সার্চ করো|play|open|youtube|and)"""), " ")
                 .trim()
-            if (q.isNotBlank()) return OfflineCommand.PlayYouTube(q)
+                .ifBlank { "music" }
+            return OfflineCommand.PlayYouTube(q)
         }
         Regex("""(?i)^play\s+(?:a\s+song\s+(?:of|by)\s+|song\s+)?(.+)$""").find(raw)?.let { m ->
             val q = m.groupValues[1].trim()
             if (q.isNotBlank()) return OfflineCommand.PlayYouTube(q)
         }
 
+        // Open Phone / Dialer app ("open phone", "phone kholo", "ওপেন ফোন")
+        if (hasAny(t, "open phone", "open dialer", "phone app", "phone খোলো", "ফোন খোলো") ||
+            t == "open phone app" || t == "dialer"
+        ) {
+            return OfflineCommand.OpenPhoneApp
+        }
+
         // Phone help settings
-        if (hasAny(t, "wifi", "wi-fi", "internet", "ওয়াইফাই", "ইন্টারনেট", "নেট চালু", "নেট বন্ধ")) {
+        if (hasAny(t, "wifi", "wi-fi", "internet", "ইন্টারনেট", "নেট চালু", "নেট বন্ধ")) {
             return OfflineCommand.OpenWifi
         }
         if (hasAny(t, "text size", "font size", "bigger text", "brightness", "লেখা বড়", "টেক্সট বড়", "আলো বাড়াও", "ব্রাইটনেস", "display")) {
             return OfflineCommand.OpenDisplayTextSize
         }
-        if (hasAny(t, "photo", "photos", "gallery", "picture", "ছবি দেখাও", "ফটো", "গ্যালারি")) {
+        if (hasAny(t, "open photo", "open photos", "open gallery", "show photo", "photos", "gallery", "picture", "ছবি দেখাও", "গ্যালারি")) {
             return OfflineCommand.OpenGallery
         }
-        if (hasAny(t, "camera", "take photo", "ক্যামেরা", "ছবি তুলব")) {
+        if (hasAny(t, "camera", "take photo", "ছবি তুলব")) {
             return OfflineCommand.OpenCamera
         }
 
-        // WhatsApp Video / Voice Call (check BEFORE generic open whatsapp!)
+        // WhatsApp Video / Voice Call (BEFORE generic open whatsapp!)
         Regex("""(?i)whatsapp\s+(video\s+)?call\s+(?:to\s+)?(.+)""").find(raw)?.let { m ->
             val isVideo = m.groupValues[1].isNotBlank()
             val target = m.groupValues[2].trim()
             if (target.isNotBlank()) return OfflineCommand.WhatsAppCall(target, isVideo)
         }
-        if (hasAny(t, "video call", "ভিডিও কল")) {
+        if (hasAny(t, "video call")) {
             val target = raw
-                .replace(Regex("""(?i)(make a|start|do|whatsapp|video call|to|ভিডিও কল|করো|কে)"""), " ")
+                .replace(Regex("""(?i)(make a|start|do|whatsapp|video call|to|করো|কে)"""), " ")
                 .trim()
             if (target.isNotBlank()) return OfflineCommand.WhatsAppCall(target, isVideo = true)
         }
 
-        // Natural WhatsApp message sending (many ways people speak!)
+        // Bengali suffix order MUST come BEFORE English prefix patterns!
+        // e.g. "রাহুলকে মেসেজ করো হ্যালো" -> "রাহুলকে message করো hello"
+        Regex("""(?i)^(\S+)\s+(?:whatsapp|message)\s+(?:করো|পাঠাও|লেখো|দাও)\s+(.+)""").find(raw)?.let { m ->
+            val target = m.groupValues[1].trim().removeSuffix("কে")
+            val msg = m.groupValues[2].trim()
+            if (target.isNotBlank() && msg.isNotBlank()) return OfflineCommand.WhatsAppSend(target, msg)
+        }
+
+        // Natural WhatsApp message sending (handles English, Banglish, AND normalized Bengali!)
+        // e.g. "message Rahul hello", "send message to Rahul saying hello", "মেসেজ রাহুল হ্যালো" -> "message রাহুল hello"
         val waSendPatterns = listOf(
-            Regex("""(?i)(?:send\s+)?(?:a\s+)?whatsapp\s+(?:message\s+)?(?:to\s+)?(.+?)\s+(?:saying|that|msg|message|:|-)\s+(.+)"""),
-            Regex("""(?i)(?:send\s+)?(?:a\s+)?(?:message|msg|text)\s+(?:to\s+)?(.+?)\s+(?:on\s+whatsapp\s+)?(?:saying|that|:|-)\s+(.+)"""),
-            Regex("""(?i)(?:message|msg|text|whatsapp)\s+(?:to\s+)?([A-Za-z\u0980-\u09FF]+)\s+on\s+whatsapp\s+(.+)"""),
-            Regex("""(?i)(?:send\s+)?(?:a\s+)?whatsapp\s+(?:to\s+)?([A-Za-z\u0980-\u09FF]+)\s+(.+)"""),
-            Regex("""(?i)(?:message|text)\s+([A-Za-z\u0980-\u09FF]+)\s+(?:on\s+whatsapp\s+)?(.+)""")
+            Regex("""(?i)(?:send\s+)?(?:a\s+)?whatsapp\s+(?:message\s+)?(?:to\s+)?(\S+)\s+(?:saying|that|msg|message|:|-)\s+(.+)"""),
+            Regex("""(?i)(?:send\s+)?(?:a\s+)?(?:message|msg|text)\s+(?:to\s+)?(\S+)\s+(?:on\s+whatsapp\s+)?(?:saying|that|:|-)\s+(.+)"""),
+            Regex("""(?i)(?:message|msg|text|whatsapp)\s+(?:to\s+)?(\S+)\s+on\s+whatsapp\s+(.+)"""),
+            Regex("""(?i)(?:send\s+)?(?:a\s+)?whatsapp\s+(?:to\s+)?(\S+)\s+(.+)"""),
+            Regex("""(?i)(?:send\s+)?(?:a\s+)?(?:message|msg|text)\s+(?:to\s+)?(\S+)\s+(.+)""")
         )
         for (regex in waSendPatterns) {
             regex.find(raw)?.let { m ->
                 val target = m.groupValues[1].trim()
                 val msg = m.groupValues[2].trim()
                 if (target.isNotBlank() && msg.isNotBlank() &&
-                    target.lowercase() !in setOf("open", "খোলো", "read", "my", "new", "me", "the")
+                    target.lowercase() !in setOf("open", "খোলো", "read", "my", "new", "me", "the", "someone", "on", "in", "করো", "পাঠাও", "লেখো", "দাও")
                 ) {
                     return OfflineCommand.WhatsAppSend(target, msg)
                 }
@@ -148,10 +173,10 @@ object OfflineIntentMatcher {
         }
 
         // Open popular apps
-        if (hasAny(t, "open whatsapp", "whatsapp খোলো", "হোয়াটসঅ্যাপ খোলো", "হোয়াটসঅ্যাপ")) {
+        if (hasAny(t, "open whatsapp", "whatsapp খোলো", "whatsapp open") || t == "whatsapp") {
             return OfflineCommand.OpenApp("com.whatsapp", "WhatsApp")
         }
-        if (hasAny(t, "open youtube", "youtube খোলো", "ইউটিউব খোলো", "ইউটিউব")) {
+        if (hasAny(t, "open youtube", "youtube খোলো", "youtube open") || t == "youtube") {
             return OfflineCommand.OpenApp("com.google.android.youtube", "YouTube")
         }
         if (hasAny(t, "open maps", "google maps", "ম্যাপ খোলো")) {
@@ -160,7 +185,7 @@ object OfflineIntentMatcher {
         if (hasAny(t, "calculator", "ক্যালকুলেটর")) {
             return OfflineCommand.OpenApp("com.google.android.calculator", "Calculator")
         }
-        if (hasAny(t, "open settings", "settings খোলো", "সেটিংস")) {
+        if (hasAny(t, "open settings", "settings খোলো", "settings")) {
             return OfflineCommand.OpenSettings
         }
 
@@ -170,12 +195,12 @@ object OfflineIntentMatcher {
         }
 
         // Emergency / family help call
-        if (hasAny(t, "call family", "help me", "emergency", "ফ্যামিলিকে কল", "বাড়ি কল", "হেল্প", "সাহায্য", "ফোন করো বাড়িতে")) {
+        if (hasAny(t, "call family", "help me", "emergency", "ফ্যামিলিকে call", "বাড়ি call", "হেল্প", "সাহায্য", "call করো বাড়িতে")) {
             return OfflineCommand.CallFamily
         }
 
         // Read incoming WhatsApp / SMS messages aloud
-        if (hasAny(t, "read message", "read my message", "any message", "new message", "unread message", "মেসেজ পড়ো", "মেসেজ পড়ে", "কোনো মেসেজ", "নতুন মেসেজ")) {
+        if (hasAny(t, "read message", "read my message", "any message", "new message", "unread message", "message পড়ো", "message পড়ে", "কোনো message", "নতুন message")) {
             return OfflineCommand.ReadMessages
         }
 
@@ -184,16 +209,18 @@ object OfflineIntentMatcher {
             return OfflineCommand.OpenLearning
         }
 
-        // Normal phone call by name ("call Didi", "phone Dr Sen")
-        Regex("""(?i)^(?:call|phone|dial)\s+(.+)$""").find(raw)?.let { m ->
+        // Phone call by name (handles "call Maa", "call Rahul", "কল মা", "কল রাহুল", "রাহুলকে কল করো"!)
+        Regex("""(?i)^(?:call|phone|dial)\s+(?:to\s+)?(.+)$""").find(raw)?.let { m ->
             val target = m.groupValues[1].trim()
-            if (target.isNotBlank() && target.lowercase() !in setOf("family", "home", "next")) {
+            if (target.isNotBlank() && target.lowercase() !in setOf("family", "home", "next", "app", "open")) {
                 return OfflineCommand.CallContactByName(target)
             }
         }
-        if (hasAny(t, "কে ফোন করো", "কে কল করো")) {
-            val target = raw.replace(Regex("""(কে ফোন করো|কে কল করো)"""), "").trim()
-            if (target.isNotBlank()) return OfflineCommand.CallContactByName(target)
+        Regex("""(?i)^(\S+)\s+call\s*(?:করো|দাও)?$""").find(raw)?.let { m ->
+            val target = m.groupValues[1].trim().removeSuffix("কে")
+            if (target.isNotBlank() && target.lowercase() !in setOf("family", "home", "next")) {
+                return OfflineCommand.CallContactByName(target)
+            }
         }
 
         // Reminders — list

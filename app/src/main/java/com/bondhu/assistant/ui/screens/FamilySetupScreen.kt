@@ -55,6 +55,7 @@ import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -66,6 +67,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -499,8 +503,19 @@ private fun GeneralSettingsTab(
     }
 
     SectionCard("Phase 2: Calls, Messages & WhatsApp") {
-        val notifOn = BondhuNotificationListener.isEnabled(context)
-        val helperOn = BondhuAccessibilityService.isEnabled(context)
+        val lifecycleOwner = LocalLifecycleOwner.current
+        var notifOn by remember { mutableStateOf(BondhuNotificationListener.isEnabled(context)) }
+        var helperOn by remember { mutableStateOf(BondhuAccessibilityService.isEnabled(context)) }
+        DisposableEffect(lifecycleOwner) {
+            val observer = LifecycleEventObserver { _, event ->
+                if (event == Lifecycle.Event.ON_RESUME) {
+                    notifOn = BondhuNotificationListener.isEnabled(context)
+                    helperOn = BondhuAccessibilityService.isEnabled(context)
+                }
+            }
+            lifecycleOwner.lifecycle.addObserver(observer)
+            onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+        }
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -533,10 +548,10 @@ private fun GeneralSettingsTab(
             },
             modifier = Modifier.fillMaxWidth()
         ) {
-            Text(if (helperOn) "WhatsApp Auto-Tap Helper: ON ✓" else "Optional: WhatsApp Auto-Tap Helper")
+            Text(if (helperOn) "Auto-Tap Helper: ON ✓" else "Enable Auto-Tap Helper (WhatsApp & YouTube)")
         }
         Text(
-            "Accessibility helper is strictly limited to WhatsApp and only runs for 12s after you confirm Yes.",
+            "In Accessibility → Installed apps → Bondhu: turn ON the main 'Bondhu' switch only. Keep 'Bondhu shortcut' OFF (not needed).",
             style = MaterialTheme.typography.labelMedium,
             color = BondhuColors.MutedInk
         )

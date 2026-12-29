@@ -68,10 +68,13 @@ class FloatingBondhuService : Service() {
     override fun onCreate() {
         super.onCreate()
         if (!Settings.canDrawOverlays(this)) {
+            isServiceRunning = false
+            engine.setFloatingActive(false)
             stopSelf()
             return
         }
 
+        isServiceRunning = true
         startForegroundSafely()
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
         addBubble()
@@ -138,9 +141,11 @@ class FloatingBondhuService : Service() {
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
+            val screenW = resources.displayMetrics.widthPixels
+            val screenH = resources.displayMetrics.heightPixels
             val savedX = engine.prefs.bubbleX
-            x = if (savedX < 0) resources.displayMetrics.widthPixels - sizePx - dp(10) else savedX
-            y = engine.prefs.bubbleY
+            x = if (savedX < 0) screenW - sizePx - dp(10) else savedX.coerceIn(dp(8), screenW - sizePx - dp(8))
+            y = engine.prefs.bubbleY.coerceIn(dp(80), screenH - sizePx - dp(140))
         }
 
         bubbleView = FloatingBondhuView(this)
@@ -446,6 +451,7 @@ class FloatingBondhuService : Service() {
         ).toInt()
 
     override fun onDestroy() {
+        isServiceRunning = false
         scope.cancel()
         hideDismissZone()
         removeCard()
@@ -455,12 +461,16 @@ class FloatingBondhuService : Service() {
             } catch (_: Exception) {
             }
         }
-        engine.setFloatingActive(false)
+        // Only flip the user's saved preference OFF when explicitly dismissed via drag-to-remove or switch
         super.onDestroy()
     }
 
     companion object {
         private const val NOTIF_ID = 1001
+
+        @Volatile
+        var isServiceRunning: Boolean = false
+            private set
 
         fun start(context: Context) {
             val intent = Intent(context, FloatingBondhuService::class.java)

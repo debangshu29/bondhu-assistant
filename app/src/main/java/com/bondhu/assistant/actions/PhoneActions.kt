@@ -11,6 +11,8 @@ import android.os.Build
 import android.provider.MediaStore
 import android.provider.Settings
 import androidx.core.content.ContextCompat
+import com.bondhu.assistant.accessibility.BondhuAccessibilityService
+import com.bondhu.assistant.accessibility.PendingGoalType
 import java.net.URLEncoder
 
 /**
@@ -117,50 +119,43 @@ object PhoneActions {
         }
     }
 
-    /** Searches & plays a song/video directly in YouTube instead of just opening the home screen! */
+    fun openPhoneApp(context: Context): String {
+        return try {
+            val intent = Intent(Intent.ACTION_DIAL).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            context.startActivity(intent)
+            "Phone অ্যাপটি খুলে দিয়েছি।"
+        } catch (_: Exception) {
+            "Phone অ্যাপ খুলতে পারিনি।"
+        }
+    }
+
+    /** Searches & plays a song/video directly in YouTube (auto-taps first video if Auto-Tap Helper is ON!). */
     fun playOnYouTube(context: Context, query: String): String {
-        val clean = query.trim()
-        if (clean.isBlank()) {
-            return openAppByPackage(context, "com.google.android.youtube", "YouTube")
+        val clean = query.trim().ifBlank { "music" }
+        val helperOn = BondhuAccessibilityService.isEnabled(context)
+        if (helperOn) {
+            BondhuAccessibilityService.armGoal(PendingGoalType.YT_PLAY_FIRST, clean, timeoutMs = 15_000L)
         }
-        // 1. Official Media Play-From-Search targeting YouTube
-        try {
-            val playIntent = Intent(MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH).apply {
-                putExtra(SearchManager.QUERY, clean)
-                putExtra(MediaStore.EXTRA_MEDIA_FOCUS, "vnd.android.cursor.item/*")
-                setPackage("com.google.android.youtube")
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            if (playIntent.resolveActivity(context.packageManager) != null) {
-                context.startActivity(playIntent)
-                return "YouTube-এ '$clean' চালাচ্ছি।"
-            }
-        } catch (_: Exception) {
-        }
-        // 2. YouTube in-app search intent
-        try {
-            val searchIntent = Intent(Intent.ACTION_SEARCH).apply {
-                setPackage("com.google.android.youtube")
-                putExtra(SearchManager.QUERY, clean)
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            if (searchIntent.resolveActivity(context.packageManager) != null) {
-                context.startActivity(searchIntent)
-                return "YouTube-এ '$clean' খুঁজে খুলে দিয়েছি।"
-            }
-        } catch (_: Exception) {
-        }
-        // 3. Fallback YouTube search URL
+        // Open exact YouTube search results inside YouTube app
         return try {
             val encoded = URLEncoder.encode(clean, "UTF-8")
-            val urlIntent = Intent(
+            val ytIntent = Intent(
                 Intent.ACTION_VIEW,
                 Uri.parse("https://www.youtube.com/results?search_query=$encoded")
-            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            context.startActivity(urlIntent)
-            "YouTube-এ '$clean' খুলে দিয়েছি।"
+            ).apply {
+                if (context.packageManager.getLaunchIntentForPackage("com.google.android.youtube") != null) {
+                    setPackage("com.google.android.youtube")
+                }
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(ytIntent)
+            if (helperOn) {
+                "YouTube-এ '$clean' খুঁজে চালাচ্ছি।"
+            } else {
+                "YouTube-এ '$clean' খুঁজে দিয়েছি। প্রথম ভিডিওতে ট্যাপ করুন (অথবা Auto-Tap Helper চালু করুন)।"
+            }
         } catch (_: Exception) {
-            "YouTube খুলতে পারিনি।"
+            openAppByPackage(context, "com.google.android.youtube", "YouTube")
         }
     }
 

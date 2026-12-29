@@ -438,6 +438,9 @@ class BondhuEngine(private val appContext: Context) {
                     activeContextText = ""
                     logsStore.logActivity("Asked: ${trimmed.take(55)}", if (result.success) "AI" else "PRIVACY")
                     _ui.update { it.copy(activeTaskSummary = "") }
+                    if (result.success && tryHandleStructuredAiAction(result.text)) {
+                        return@launch
+                    }
                     respond(result.text, openFollowUp = result.text.trim().endsWith("?"))
                 }
             }
@@ -467,6 +470,10 @@ class BondhuEngine(private val appContext: Context) {
             OfflineCommand.OpenCamera -> {
                 logsStore.logActivity("Opened Camera", "OFFLINE")
                 respond(PhoneActions.openCamera(appContext))
+            }
+            OfflineCommand.OpenPhoneApp -> {
+                logsStore.logActivity("Opened Phone app", "OFFLINE")
+                respond(PhoneActions.openPhoneApp(appContext))
             }
             OfflineCommand.OpenSettings -> {
                 logsStore.logActivity("Opened Settings", "OFFLINE")
@@ -552,6 +559,59 @@ class BondhuEngine(private val appContext: Context) {
                 logsStore.logActivity("Quick answer: ${rawText.take(40)}", "OFFLINE")
                 respond(cmd.text)
             }
+        }
+    }
+
+    /**
+     * Safety net when an unusual Bengali/Banglish sentence slips past offline rules to AI:
+     * AI replies with e.g. `ACTION:CALL|Maa`, `ACTION:WA_SEND|Rahul|hello`, `ACTION:YT_PLAY|music`,
+     * and Bondhu executes it LOCALLY with mandatory Yes/No confirmation!
+     */
+    private fun tryHandleStructuredAiAction(aiText: String): Boolean {
+        val line = aiText.lines().firstOrNull { it.trim().startsWith("ACTION:") }?.trim() ?: return false
+        val body = line.removePrefix("ACTION:")
+        val parts = body.split("|")
+        return when (parts.getOrNull(0)?.uppercase()) {
+            "CALL" -> {
+                val target = parts.getOrNull(1)?.trim().orEmpty()
+                if (target.isBlank()) return false
+                executeOfflineCommand(OfflineCommand.CallContactByName(target), target)
+                true
+            }
+            "WA_SEND" -> {
+                val target = parts.getOrNull(1)?.trim().orEmpty()
+                val msg = parts.drop(2).joinToString("|").trim()
+                if (target.isBlank() || msg.isBlank()) return false
+                executeOfflineCommand(OfflineCommand.WhatsAppSend(target, msg), body)
+                true
+            }
+            "WA_CALL" -> {
+                val target = parts.getOrNull(1)?.trim().orEmpty()
+                val isVideo = parts.getOrNull(2)?.equals("video", ignoreCase = true) == true
+                if (target.isBlank()) return false
+                executeOfflineCommand(OfflineCommand.WhatsAppCall(target, isVideo), body)
+                true
+            }
+            "YT_PLAY" -> {
+                val query = parts.drop(1).joinToString("|").trim().ifBlank { "music" }
+                executeOfflineCommand(OfflineCommand.PlayYouTube(query), query)
+                true
+            }
+            "OPEN_APP" -> {
+                val app = parts.getOrNull(1)?.trim()?.lowercase().orEmpty()
+                when {
+                    app.contains("phone") || app.contains("dialer") -> executeOfflineCommand(OfflineCommand.OpenPhoneApp, app)
+                    app.contains("whatsapp") -> executeOfflineCommand(OfflineCommand.OpenApp("com.whatsapp", "WhatsApp"), app)
+                    app.contains("youtube") -> executeOfflineCommand(OfflineCommand.OpenApp("com.google.android.youtube", "YouTube"), app)
+                    app.contains("camera") -> executeOfflineCommand(OfflineCommand.OpenCamera, app)
+                    app.contains("photo") || app.contains("gallery") -> executeOfflineCommand(OfflineCommand.OpenGallery, app)
+                    app.contains("wifi") -> executeOfflineCommand(OfflineCommand.OpenWifi, app)
+                    app.contains("setting") -> executeOfflineCommand(OfflineCommand.OpenSettings, app)
+                    else -> return false
+                }
+                true
+            }
+            else -> false
         }
     }
 

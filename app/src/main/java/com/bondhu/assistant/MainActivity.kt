@@ -38,6 +38,20 @@ private enum class AppScreen {
 }
 
 class MainActivity : FragmentActivity() {
+    override fun onResume() {
+        super.onResume()
+        val engine = (application as BondhuApp).engine
+        // Keep Floating Bondhu bubble alive & in sync after app updates or system restarts!
+        if (engine.prefs.floatingEnabled && Settings.canDrawOverlays(this)) {
+            if (!FloatingBondhuService.isServiceRunning) {
+                FloatingBondhuService.start(this)
+            }
+            engine.setFloatingActive(true)
+        } else if (!FloatingBondhuService.isServiceRunning) {
+            engine.setFloatingActive(false)
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
@@ -129,6 +143,7 @@ class MainActivity : FragmentActivity() {
                             startActivity(intent)
                         }
                     } else {
+                        engine.setFloatingActive(false)
                         FloatingBondhuService.stop(this@MainActivity)
                     }
                 }
