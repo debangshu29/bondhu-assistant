@@ -1,6 +1,6 @@
 # Bondhu GitHub Update Publisher
 # Builds/publishes the latest APK + update.json to the orphan `updates` branch
-# so every phone can update 24/7 over SIM mobile data or Wi-Fi (PC does not need to stay on).
+# Pins apkUrl to the exact commit SHA so GitHub CDN never serves a stale mismatched APK!
 
 param(
     [string]$Notes = ""
@@ -22,26 +22,28 @@ $vName = if ($gradleText -match 'versionName\s*=\s*"([^"]+)"') { $Matches[1] } e
 $sha256 = (Get-FileHash -Path $ApkPath -Algorithm SHA256).Hash.ToLower()
 if (-not $Notes) { $Notes = "Bondhu $vName (build $vCode)" }
 
-$manifestJson = @{
-    versionCode = $vCode
-    versionName = $vName
-    apkUrl      = "https://raw.githubusercontent.com/debangshu29/bondhu-assistant/updates/bondhu-latest.apk"
-    sha256      = $sha256
-    notes       = $Notes
-} | ConvertTo-Json
-
 if (Test-Path $WorkDir) { Remove-Item $WorkDir -Recurse -Force }
 New-Item -ItemType Directory -Force -Path $WorkDir | Out-Null
 
 $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
-[System.IO.File]::WriteAllText((Join-Path $WorkDir "update.json"), $manifestJson, $utf8NoBom)
-Copy-Item -Path $ApkPath -Destination (Join-Path $WorkDir "bondhu-latest.apk") -Force
-
 $remoteUrl = (git -C $ProjectRoot remote get-url origin).Trim()
+
 Push-Location $WorkDir
 try {
     git init -b updates | Out-Null
     git remote add origin $remoteUrl
+    Copy-Item -Path $ApkPath -Destination (Join-Path $WorkDir "bondhu-latest.apk") -Force
+
+    # First commit with placeholder update.json + APK so we can grab the exact tag/commit SHA
+    $manifestJson = @{
+        versionCode = $vCode
+        versionName = $vName
+        apkUrl      = "https://raw.githubusercontent.com/debangshu29/bondhu-assistant/updates/bondhu-latest.apk?v=$vCode"
+        sha256      = $sha256
+        notes       = $Notes
+    } | ConvertTo-Json
+    [System.IO.File]::WriteAllText((Join-Path $WorkDir "update.json"), $manifestJson, $utf8NoBom)
+
     git add update.json bondhu-latest.apk
     git commit -m "Publish Bondhu $vName (build $vCode)" | Out-Null
     git push -f origin updates

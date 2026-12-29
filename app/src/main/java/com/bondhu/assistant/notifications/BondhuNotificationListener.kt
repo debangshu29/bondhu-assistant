@@ -9,17 +9,18 @@ import android.service.notification.StatusBarNotification
 import androidx.core.app.NotificationCompat
 
 /**
- * Offline NotificationListenerService capturing incoming WhatsApp & SMS alerts ONLY.
+ * Offline NotificationListenerService capturing incoming WhatsApp & SMS alerts across OEMs.
  * Zero network calls, zero old-chat access, OTP/bank alerts masked from spoken output.
  */
 class BondhuNotificationListener : NotificationListenerService() {
 
     override fun onNotificationPosted(sbn: StatusBarNotification) {
         val pkg = sbn.packageName ?: return
-        val appName = classifyMessagingApp(pkg) ?: return
+        val notif = sbn.notification ?: return
+        val appName = classifyMessagingApp(pkg, notif.category) ?: return
 
-        val extras = sbn.notification.extras ?: return
-        if ((sbn.notification.flags and Notification.FLAG_GROUP_SUMMARY) != 0) return
+        val extras = notif.extras ?: return
+        if ((notif.flags and Notification.FLAG_GROUP_SUMMARY) != 0) return
 
         val sender = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty()
         val bigText = extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString().orEmpty()
@@ -27,10 +28,9 @@ class BondhuNotificationListener : NotificationListenerService() {
             extras.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty()
         }
         if (text.isBlank()) return
-        // Ignore generic summary strings like "3 new messages"
         if (Regex("""^\d+\s+new\s+messages?$""", RegexOption.IGNORE_CASE).matches(text.trim())) return
 
-        val replyHandle = extractReplyHandle(sbn.notification, sender, appName)
+        val replyHandle = extractReplyHandle(notif, sender, appName)
 
         MessageInbox.addIncoming(
             appName = appName,
@@ -64,12 +64,22 @@ class BondhuNotificationListener : NotificationListenerService() {
         return null
     }
 
-    private fun classifyMessagingApp(pkg: String): String? = when (pkg) {
-        "com.whatsapp", "com.whatsapp.w4b" -> "WhatsApp"
-        "com.google.android.apps.messaging",
-        "com.samsung.android.messaging",
-        "com.android.mms" -> "SMS"
-        else -> if (pkg.contains("messaging") || pkg.contains("sms")) "SMS" else null
+    private fun classifyMessagingApp(pkg: String, category: String?): String? = when {
+        pkg == "com.whatsapp" || pkg == "com.whatsapp.w4b" -> "WhatsApp"
+        pkg in setOf(
+            "com.google.android.apps.messaging",
+            "com.samsung.android.messaging",
+            "com.android.mms",
+            "com.oneplus.mms",
+            "com.coloros.mms",
+            "com.vivo.mms",
+            "com.oppo.mms",
+            "com.xiaomi.mms",
+            "com.truecaller"
+        ) -> "SMS"
+        pkg.contains("messaging") || pkg.contains("sms") || pkg.contains(".mms") -> "SMS"
+        category == Notification.CATEGORY_MESSAGE && pkg != packageName -> "Message"
+        else -> null
     }
 
     companion object {

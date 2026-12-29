@@ -58,6 +58,7 @@ fun MessagesScreen(
     onOpenListenerSettings: () -> Unit,
     onReadAllAloud: () -> Unit,
     onReadSingle: (IncomingMessageItem) -> Unit,
+    onTestAutoRead: () -> Unit,
     onQueueReply: (sender: String, text: String) -> Unit
 ) {
     val messages by MessageInbox.messages.collectAsState()
@@ -126,17 +127,28 @@ fun MessagesScreen(
             Spacer(modifier = Modifier.height(12.dp))
         }
 
-        Button(
-            onClick = onReadAllAloud,
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(56.dp),
-            shape = RoundedCornerShape(20.dp),
-            colors = ButtonDefaults.buttonColors(containerColor = BondhuColors.CalmTeal)
-        ) {
-            Icon(Icons.AutoMirrored.Rounded.VolumeUp, contentDescription = null)
-            Spacer(modifier = Modifier.width(8.dp))
-            Text("Read New Messages Aloud", fontWeight = FontWeight.Bold)
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(
+                onClick = onReadAllAloud,
+                modifier = Modifier
+                    .weight(1.3f)
+                    .height(54.dp),
+                shape = RoundedCornerShape(18.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = BondhuColors.CalmTeal)
+            ) {
+                Icon(Icons.AutoMirrored.Rounded.VolumeUp, contentDescription = null)
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Read Aloud", fontWeight = FontWeight.Bold)
+            }
+            OutlinedButton(
+                onClick = onTestAutoRead,
+                modifier = Modifier
+                    .weight(0.9f)
+                    .height(54.dp),
+                shape = RoundedCornerShape(18.dp)
+            ) {
+                Text("Test", fontWeight = FontWeight.SemiBold)
+            }
         }
 
         Spacer(modifier = Modifier.height(14.dp))

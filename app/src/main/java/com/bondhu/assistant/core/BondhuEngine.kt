@@ -3,6 +3,8 @@ package com.bondhu.assistant.core
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
+import com.bondhu.assistant.accessibility.BondhuAccessibilityService
+import com.bondhu.assistant.accessibility.PendingGoalType
 import com.bondhu.assistant.actions.ContactsHelper
 import com.bondhu.assistant.actions.OfflineCommand
 import com.bondhu.assistant.actions.OfflineIntentMatcher
@@ -14,6 +16,7 @@ import com.bondhu.assistant.data.AppPrefs
 import com.bondhu.assistant.data.VaultStore
 import com.bondhu.assistant.model.AssistantUiSnapshot
 import com.bondhu.assistant.model.BondhuState
+import com.bondhu.assistant.model.EmergencyContact
 import com.bondhu.assistant.model.PendingConfirmation
 import com.bondhu.assistant.notifications.MessageInbox
 import com.bondhu.assistant.reminders.ReminderScheduler
@@ -32,8 +35,9 @@ import kotlinx.coroutines.launch
 
 /**
  * Shared singleton brain used by BOTH the Home Screen and the Floating Bondhu Character.
- * Phase 2 adds: calls by name, offline WhatsApp/SMS reading aloud, WhatsApp calls/messages
- * with mandatory Yes/No read-back, and Learning Mode navigation.
+ * v0.4.0 adds: direct CALL_PHONE dialing, priority emergency contact chain (1 -> 2 -> 3 -> 4),
+ * YouTube search & play, smarter WhatsApp matching, OTP arrived notice + confirmed fill/submit,
+ * and reliable auto-announce.
  */
 class BondhuEngine(private val appContext: Context) {
     val prefs = AppPrefs(appContext)
@@ -53,21 +57,33 @@ class BondhuEngine(private val appContext: Context) {
     private var activeTaskJob: Job? = null
     private var activeContextText: String = ""
     private var expectFollowUpAfterSpeak: Boolean = false
+    private var emergencyCallIndex: Int = -1
 
     init {
-        // Keep unread message badge synced on Home Screen
         scope.launch {
             MessageInbox.messages.collectLatest { list ->
                 _ui.update { it.copy(unreadMessageCount = list.count { m -> !m.isRead }) }
             }
         }
-        // Optional auto-announce of incoming safe messages (never OTP/bank!)
+        // Auto-announce incoming safe messages (never OTP/bank!) whenever not actively listening/confirming
         MessageInbox.onNewSafeMessage = { item ->
             mainHandler.post {
-                if (prefs.autoAnnounceMessages && _ui.value.state == BondhuState.IDLE) {
+                val st = _ui.value.state
+                if (prefs.autoAnnounceMessages && st != BondhuState.LISTENING && st != BondhuState.CONFIRMING) {
                     val announce = "${item.sender} sent a ${item.appName} message: ${item.text.take(180)}"
                     logsStore.logActivity("Auto-read ${item.appName} from ${item.sender}", "OFFLINE")
                     respond(announce, openFollowUp = false)
+                }
+            }
+        }
+        // Notice OTP silently without reading the secret digits aloud!
+        MessageInbox.onOtpArrived = { otp ->
+            mainHandler.post {
+                val st = _ui.value.state
+                if (st != BondhuState.LISTENING) {
+                    val notice = "একটি OTP এসেছে (${otp.sender})। আপনি নিজে না দেখলে বলুন 'Fill OTP', আমি বসিয়ে দেব।"
+                    logsStore.logActivity("OTP arrived from ${otp.sender} (digits hidden)", "PRIVACY")
+                    respond(notice, openFollowUp = false)
                 }
             }
         }
@@ -106,15 +122,11 @@ class BondhuEngine(private val appContext: Context) {
     private val listener = SmartHybridListener(
         context = appContext,
         prefs = prefs,
-        onPartial = { text ->
-            _ui.update { it.copy(heardText = text) }
-        },
+        onPartial = { text -> _ui.update { it.copy(heardText = text) } },
         onCountdown = { progress, secondsLeft ->
             _ui.update { it.copy(countdownProgress = progress, countdownSecondsLeft = secondsLeft) }
         },
-        onFinalText = { text ->
-            handleUserSpeech(text)
-        },
+        onFinalText = { text -> handleUserSpeech(text) },
         onError = { message ->
             _ui.update {
                 it.copy(
@@ -131,6 +143,12 @@ class BondhuEngine(private val appContext: Context) {
             }, 3500L)
         }
     )
+
+    fun emergencyContacts(): List<EmergencyContact> =
+        vaultStore.loadEmergencyContacts(prefs.emergencyContactName, prefs.emergencyContactPhone)
+
+    fun primaryEmergencyName(): String =
+        emergencyContacts().firstOrNull()?.name ?: prefs.emergencyContactName.ifBlank { "Family" }
 
     fun onBondhuTapped() {
         when (_ui.value.state) {
@@ -157,9 +175,7 @@ class BondhuEngine(private val appContext: Context) {
         listener.startListening()
     }
 
-    fun finishListeningNow() {
-        listener.finishNow()
-    }
+    fun finishListeningNow() = listener.finishNow()
 
     fun stopAll() {
         listener.cancel()
@@ -168,6 +184,7 @@ class BondhuEngine(private val appContext: Context) {
         activeTaskJob = null
         activeContextText = ""
         expectFollowUpAfterSpeak = false
+        BondhuAccessibilityService.clearGoal()
         _ui.update {
             it.copy(
                 state = BondhuState.IDLE,
@@ -185,20 +202,26 @@ class BondhuEngine(private val appContext: Context) {
         _ui.update { it.copy(pendingConfirmation = null, state = BondhuState.WORKING) }
         val action = pending.onYesAction
         when {
-            action == "CALL_EMERGENCY" -> {
-                val reply = PhoneActions.dialPhone(
-                    appContext,
-                    prefs.emergencyContactPhone,
-                    prefs.emergencyContactName
-                )
-                logsStore.logActivity("Called ${prefs.emergencyContactName}", "FAMILY")
-                respond(reply)
+            action.startsWith("CALL_EMERGENCY_IDX:") -> {
+                val idx = action.removePrefix("CALL_EMERGENCY_IDX:").toIntOrNull() ?: 0
+                val contacts = emergencyContacts()
+                val target = contacts.getOrNull(idx)
+                if (target == null) {
+                    respond("আর কোনো emergency contact সেভ করা নেই।")
+                    return
+                }
+                emergencyCallIndex = idx
+                val reply = PhoneActions.placeDirectCall(appContext, target.phone, target.name)
+                logsStore.logActivity("Calling emergency #${idx + 1}: ${target.name}", "FAMILY")
+                val hasNext = idx + 1 < contacts.size
+                val hint = if (hasNext) " না ধরলে বলুন 'Call next' — ${contacts[idx + 1].name}-কে কল করব।" else ""
+                respond(reply + hint)
             }
             action.startsWith("DIAL_CONTACT:") -> {
                 val parts = action.removePrefix("DIAL_CONTACT:").split("|", limit = 2)
                 val name = parts.getOrNull(0).orEmpty()
                 val phone = parts.getOrNull(1).orEmpty()
-                val reply = PhoneActions.dialPhone(appContext, phone, name)
+                val reply = PhoneActions.placeDirectCall(appContext, phone, name)
                 logsStore.logActivity("Called $name", "OFFLINE")
                 respond(reply)
             }
@@ -220,6 +243,21 @@ class BondhuEngine(private val appContext: Context) {
                 logsStore.logActivity("Sent WhatsApp message to $name", "WHATSAPP")
                 respond(reply)
             }
+            action == "SUBMIT_OTP" -> {
+                val otp = MessageInbox.getFreshOtpOrNull()
+                if (otp == null) {
+                    respond("নতুন কোনো OTP পাওয়া যায়নি বা সময় শেষ হয়ে গেছে।")
+                    return
+                }
+                if (!BondhuAccessibilityService.isEnabled(appContext)) {
+                    respond("Auto-Tap Helper বন্ধ আছে। OTP কোডটি হলো: ${otp.code.toCharArray().joinToString(" ")}।")
+                    return
+                }
+                BondhuAccessibilityService.armGoal(PendingGoalType.FILL_AND_SUBMIT_OTP, otp.code)
+                logsStore.logActivity("Filled & submitted OTP from ${otp.sender}", "PRIVACY")
+                MessageInbox.clearOtp()
+                respond("OTP বসিয়ে Submit করার চেষ্টা করছি। ব্যাংক পেজ লক থাকলে দয়া করে নিজে লিখুন।")
+            }
             else -> respond("Done!")
         }
     }
@@ -231,16 +269,45 @@ class BondhuEngine(private val appContext: Context) {
     }
 
     fun triggerHelpCallFamily() {
-        val name = prefs.emergencyContactName
-        val phone = prefs.emergencyContactPhone
-        if (phone.isBlank()) {
-            respond("Family Setup-এ আগে $name-এর ফোন নম্বর যোগ করে দিন।")
+        val contacts = emergencyContacts()
+        if (contacts.isEmpty()) {
+            respond("Family Setup → Emergency Contacts-এ আগে অন্তত একটি নম্বর যোগ করে দিন।")
+            return
+        }
+        val first = contacts.first()
+        emergencyCallIndex = 0
+        askConfirm(
+            prompt = "${first.name}-কে সরাসরি কল করব? (Priority #1) Yes বা No বলুন।",
+            action = "CALL_EMERGENCY_IDX:0",
+            label = "Call ${first.name}"
+        )
+    }
+
+    fun triggerCallNextEmergency() {
+        val contacts = emergencyContacts()
+        val nextIdx = emergencyCallIndex + 1
+        if (contacts.isEmpty() || nextIdx >= contacts.size) {
+            respond("সব emergency contact-কে কল করা হয়ে গেছে। (No more contacts in priority list.)")
+            return
+        }
+        val next = contacts[nextIdx]
+        askConfirm(
+            prompt = "পরের জন ${next.name}-কে (Priority #${nextIdx + 1}) কল করব? Yes বা No বলুন।",
+            action = "CALL_EMERGENCY_IDX:$nextIdx",
+            label = "Call ${next.name}"
+        )
+    }
+
+    fun triggerFillOtp() {
+        val otp = MessageInbox.getFreshOtpOrNull()
+        if (otp == null) {
+            respond("এই ফোনে গত ২ মিনিটে কোনো নতুন OTP আসেনি। হয়তো কার্ডটি অন্য ফোন নম্বরে যুক্ত আছে।")
             return
         }
         askConfirm(
-            prompt = "$name-কে ফোন করার স্ক্রিন খুলব? Yes বা No বলুন।",
-            action = "CALL_EMERGENCY",
-            label = "Call $name"
+            prompt = "${otp.sender} থেকে একটি OTP পেয়েছি। বসিয়ে Submit করব? Yes বা No বলুন।",
+            action = "SUBMIT_OTP",
+            label = "Fill & Submit OTP"
         )
     }
 
@@ -282,13 +349,27 @@ class BondhuEngine(private val appContext: Context) {
         }
     }
 
-    fun speakText(text: String) {
-        respond(text)
+    fun simulateTestMessages() {
+        MessageInbox.addIncoming(
+            appName = "SMS",
+            packageName = "com.bondhu.test",
+            sender = "Didi (Test)",
+            text = "I will reach home by 7 PM today.",
+            notificationKey = "test_safe_${System.currentTimeMillis()}",
+            replyHandle = null
+        )
+        MessageInbox.addIncoming(
+            appName = "SMS",
+            packageName = "com.bondhu.test",
+            sender = "BANK-TEST",
+            text = "Your OTP for login is 482910. Do not share.",
+            notificationKey = "test_otp_${System.currentTimeMillis()}",
+            replyHandle = null
+        )
     }
 
-    fun speakReminderTest(title: String) {
-        respond("এখন $title-এর সময় হয়েছে।")
-    }
+    fun speakText(text: String) = respond(text)
+    fun speakReminderTest(title: String) = respond("এখন $title-এর সময় হয়েছে।")
 
     fun setFloatingActive(active: Boolean) {
         prefs.floatingEnabled = active
@@ -300,11 +381,7 @@ class BondhuEngine(private val appContext: Context) {
             it.copy(
                 state = BondhuState.CONFIRMING,
                 replyText = prompt,
-                pendingConfirmation = PendingConfirmation(
-                    promptText = prompt,
-                    onYesAction = action,
-                    label = label
-                )
+                pendingConfirmation = PendingConfirmation(prompt, action, label)
             )
         }
         speaker.speak(prompt)
@@ -343,17 +420,11 @@ class BondhuEngine(private val appContext: Context) {
                 speaker.speak("ঠিক আছে, থেমে গেছি।")
             }
             FollowUpDecision.PARALLEL_QUICK -> {
-                if (offlineCmd != null) {
-                    executeOfflineCommand(offlineCmd, trimmed)
-                }
+                if (offlineCmd != null) executeOfflineCommand(offlineCmd, trimmed)
             }
             FollowUpDecision.MERGE_CONTEXT -> {
                 activeTaskJob?.cancel()
-                val merged = if (activeContextText.isNotBlank()) {
-                    "$activeContextText. $trimmed"
-                } else {
-                    trimmed
-                }
+                val merged = if (activeContextText.isNotBlank()) "$activeContextText. $trimmed" else trimmed
                 activeContextText = merged
                 _ui.update {
                     it.copy(
@@ -382,43 +453,43 @@ class BondhuEngine(private val appContext: Context) {
                 respond(reply)
             }
             OfflineCommand.OpenWifi -> {
-                val reply = PhoneActions.openWifiPanel(appContext)
                 logsStore.logActivity("Opened Wi-Fi panel", "OFFLINE")
-                respond(reply)
+                respond(PhoneActions.openWifiPanel(appContext))
             }
             OfflineCommand.OpenDisplayTextSize -> {
-                val reply = PhoneActions.openDisplaySettings(appContext)
                 logsStore.logActivity("Opened Display / Text Size settings", "OFFLINE")
-                respond(reply)
+                respond(PhoneActions.openDisplaySettings(appContext))
             }
             OfflineCommand.OpenGallery -> {
-                val reply = PhoneActions.openGallery(appContext)
                 logsStore.logActivity("Opened Photos / Gallery", "OFFLINE")
-                respond(reply)
+                respond(PhoneActions.openGallery(appContext))
             }
             OfflineCommand.OpenCamera -> {
-                val reply = PhoneActions.openCamera(appContext)
                 logsStore.logActivity("Opened Camera", "OFFLINE")
-                respond(reply)
+                respond(PhoneActions.openCamera(appContext))
             }
             OfflineCommand.OpenSettings -> {
-                val reply = PhoneActions.openSettings(appContext)
                 logsStore.logActivity("Opened Settings", "OFFLINE")
-                respond(reply)
+                respond(PhoneActions.openSettings(appContext))
             }
             is OfflineCommand.OpenApp -> {
-                val reply = PhoneActions.openAppByPackage(appContext, cmd.packageName, cmd.friendlyName)
                 logsStore.logActivity("Opened ${cmd.friendlyName}", "OFFLINE")
-                respond(reply)
+                respond(PhoneActions.openAppByPackage(appContext, cmd.packageName, cmd.friendlyName))
+            }
+            is OfflineCommand.PlayYouTube -> {
+                logsStore.logActivity("Played on YouTube: ${cmd.query}", "OFFLINE")
+                respond(PhoneActions.playOnYouTube(appContext, cmd.query))
             }
             OfflineCommand.CallFamily -> triggerHelpCallFamily()
+            OfflineCommand.CallNextFamily -> triggerCallNextEmergency()
+            OfflineCommand.FillOtp -> triggerFillOtp()
             is OfflineCommand.CallContactByName -> {
                 val contact = ContactsHelper.findByName(appContext, cmd.query, prefs, vaultStore)
                 if (contact == null) {
                     respond("ফোনবুকে '${cmd.query}' খুঁজে পাইনি। Contacts permission চালু আছে কি দেখুন।")
                 } else {
                     askConfirm(
-                        prompt = "${contact.displayName}-কে ফোন করব? Yes বা No বলুন।",
+                        prompt = "${contact.displayName}-কে সরাসরি কল করব? Yes বা No বলুন।",
                         action = "DIAL_CONTACT:${contact.displayName}|${contact.phoneNumber}",
                         label = "Call ${contact.displayName}"
                     )
@@ -474,9 +545,8 @@ class BondhuEngine(private val appContext: Context) {
                 ReminderScheduler.schedule(appContext, saved)
                 val h = if (cmd.hour == 0) 12 else if (cmd.hour > 12) cmd.hour - 12 else cmd.hour
                 val ampm = if (cmd.hour >= 12) "PM" else "AM"
-                val reply = "ঠিক আছে! প্রতিদিন $h:${"%02d".format(cmd.minute)} $ampm-এ মনে করিয়ে দেব: ${cmd.title}।"
                 logsStore.logActivity("Added reminder: ${cmd.title} ($h:${"%02d".format(cmd.minute)} $ampm)", "REMINDER")
-                respond(reply)
+                respond("ঠিক আছে! প্রতিদিন $h:${"%02d".format(cmd.minute)} $ampm-এ মনে করিয়ে দেব: ${cmd.title}।")
             }
             is OfflineCommand.InstantReply -> {
                 logsStore.logActivity("Quick answer: ${rawText.take(40)}", "OFFLINE")

@@ -16,9 +16,18 @@ data class QuickReplyHandle(
     val timestampMs: Long
 )
 
+data class FreshOtp(
+    val sender: String,
+    val code: String,
+    val receivedAtMs: Long
+) {
+    fun isFresh(): Boolean = System.currentTimeMillis() - receivedAtMs < 2 * 60 * 1000L
+}
+
 /**
  * Strictly offline, bounded in-memory message inbox for recent WhatsApp & SMS notifications.
  * Automatically flags OTP / PIN / bank-balance alerts so Bondhu NEVER reads secrets aloud.
+ * Keeps the latest OTP strictly in RAM for up to 2 minutes for user-confirmed filling.
  */
 object MessageInbox {
     private const val MAX_ITEMS = 25
@@ -26,12 +35,17 @@ object MessageInbox {
     private val OTP_BANK_REGEX = Regex(
         """(?i)(\botp\b|\bpin\b|\bcvv\b|one[- ]time password|verification code|debited|credited|a/c\s*xx|available balance|avl bal|net ?banking|upi pin|ওটিপি|পিন)"""
     )
+    private val OTP_CODE_REGEX = Regex("""\b(\d{4,8})\b""")
 
     private val _messages = MutableStateFlow<List<IncomingMessageItem>>(emptyList())
     val messages: StateFlow<List<IncomingMessageItem>> = _messages.asStateFlow()
 
     private val replyHandles = mutableMapOf<String, QuickReplyHandle>()
+    var latestOtp: FreshOtp? = null
+        private set
+
     var onNewSafeMessage: ((IncomingMessageItem) -> Unit)? = null
+    var onOtpArrived: ((FreshOtp) -> Unit)? = null
 
     fun looksSensitive(text: String): Boolean = OTP_BANK_REGEX.containsMatchIn(text)
 
@@ -47,7 +61,6 @@ object MessageInbox {
         val cleanText = text.trim()
         if (cleanText.isBlank()) return
 
-        // Avoid duplicate notifications for exact same sender + text within 20s
         val now = System.currentTimeMillis()
         val recentDup = _messages.value.firstOrNull {
             it.sender == cleanSender && it.text == cleanText && (now - it.timestampMs) < 20_000L
@@ -70,19 +83,35 @@ object MessageInbox {
         if (replyHandle != null && !sensitive) {
             replyHandles[cleanSender.lowercase()] = replyHandle
         }
-        if (!sensitive) {
+
+        if (sensitive && cleanText.contains("otp", ignoreCase = true) || cleanText.contains("ওটিপি")) {
+            val code = OTP_CODE_REGEX.find(cleanText)?.groupValues?.get(1)
+            if (code != null) {
+                val otp = FreshOtp(cleanSender, code, now)
+                latestOtp = otp
+                onOtpArrived?.invoke(otp)
+            }
+        } else if (!sensitive) {
             onNewSafeMessage?.invoke(item)
         }
+    }
+
+    fun getFreshOtpOrNull(): FreshOtp? {
+        val otp = latestOtp ?: return null
+        return if (otp.isFresh()) otp else {
+            latestOtp = null
+            null
+        }
+    }
+
+    fun clearOtp() {
+        latestOtp = null
     }
 
     fun unreadCount(): Int = _messages.value.count { !it.isRead }
 
     fun unreadSafeMessages(): List<IncomingMessageItem> =
         _messages.value.filter { !it.isRead && !it.isSensitiveOtpOrBank }
-
-    fun markAllRead() {
-        _messages.value = _messages.value.map { it.copy(isRead = true) }
-    }
 
     fun markRead(id: String) {
         _messages.value = _messages.value.map { if (it.id == id) it.copy(isRead = true) else it }
@@ -91,6 +120,7 @@ object MessageInbox {
     fun clearAll() {
         _messages.value = emptyList()
         replyHandles.clear()
+        latestOtp = null
     }
 
     fun findReplyHandle(senderQuery: String): QuickReplyHandle? {
@@ -99,7 +129,6 @@ object MessageInbox {
         val match = replyHandles.entries.firstOrNull {
             it.key == q || it.key.contains(q) || q.contains(it.key)
         }?.value ?: return null
-        // Expire reply handles older than 2 hours
         return if (System.currentTimeMillis() - match.timestampMs < 2 * 60 * 60 * 1000L) match else null
     }
 }

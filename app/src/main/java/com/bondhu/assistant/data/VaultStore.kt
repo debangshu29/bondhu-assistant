@@ -3,6 +3,8 @@ package com.bondhu.assistant.data
 import android.content.Context
 import com.bondhu.assistant.model.AiProviderConfig
 import com.bondhu.assistant.model.AiProviderType
+import com.bondhu.assistant.model.EmergencyContact
+import com.bondhu.assistant.model.VaultCard
 import com.bondhu.assistant.model.VaultEntry
 import com.bondhu.assistant.security.CryptoVault
 import org.json.JSONArray
@@ -181,10 +183,92 @@ class VaultStore(context: Context) {
         prefs.edit().putString(KEY_PROVIDERS, CryptoVault.encrypt(arr.toString())).apply()
     }
 
+    // ----- Priority Emergency Contacts (strictly offline, max 10) -----
+    fun loadEmergencyContacts(fallbackName: String = "", fallbackPhone: String = ""): List<EmergencyContact> {
+        val enc = prefs.getString(KEY_EMERGENCY_LIST, "") ?: ""
+        val decoded = if (enc.isNotBlank()) CryptoVault.decrypt(enc) else ""
+        if (decoded.isBlank()) {
+            return if (fallbackPhone.isNotBlank()) {
+                listOf(EmergencyContact(UUID.randomUUID().toString(), fallbackName.ifBlank { "Family" }, fallbackPhone))
+            } else emptyList()
+        }
+        return try {
+            val arr = JSONArray(decoded)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val o = arr.getJSONObject(i)
+                    add(EmergencyContact(o.getString("id"), o.getString("name"), o.getString("phone")))
+                }
+            }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    fun saveEmergencyContacts(list: List<EmergencyContact>) {
+        val arr = JSONArray()
+        list.take(10).forEach { c ->
+            arr.put(JSONObject().apply {
+                put("id", c.id)
+                put("name", c.name.trim())
+                put("phone", c.phone.trim())
+            })
+        }
+        prefs.edit().putString(KEY_EMERGENCY_LIST, CryptoVault.encrypt(arr.toString())).apply()
+    }
+
+    // ----- Encrypted 2-Card Vault (Credit / Debit — NEVER stores ATM PIN!) -----
+    fun loadCards(): List<VaultCard> {
+        val enc = prefs.getString(KEY_CARDS, "") ?: ""
+        val decoded = if (enc.isNotBlank()) CryptoVault.decrypt(enc) else ""
+        if (decoded.isBlank()) return emptyList()
+        return try {
+            val arr = JSONArray(decoded)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val o = arr.getJSONObject(i)
+                    add(
+                        VaultCard(
+                            id = o.getString("id"),
+                            nickname = o.optString("nickname", "Card"),
+                            bankName = o.optString("bankName", ""),
+                            cardType = o.optString("cardType", "DEBIT"),
+                            holderName = o.optString("holderName", ""),
+                            cardNumber = o.optString("cardNumber", ""),
+                            expiry = o.optString("expiry", ""),
+                            cvv = o.optString("cvv", "")
+                        )
+                    )
+                }
+            }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    fun saveCards(cards: List<VaultCard>) {
+        val arr = JSONArray()
+        cards.take(2).forEach { c ->
+            arr.put(JSONObject().apply {
+                put("id", c.id)
+                put("nickname", c.nickname.trim())
+                put("bankName", c.bankName.trim())
+                put("cardType", c.cardType.trim().uppercase())
+                put("holderName", c.holderName.trim())
+                put("cardNumber", c.cardNumber.filter { it.isDigit() })
+                put("expiry", c.expiry.trim())
+                put("cvv", c.cvv.filter { it.isDigit() }.take(4))
+            })
+        }
+        prefs.edit().putString(KEY_CARDS, CryptoVault.encrypt(arr.toString())).apply()
+    }
+
     companion object {
         private const val KEY_PIN_SALT = "pin_salt"
         private const val KEY_PIN_HASH = "pin_hash"
         private const val KEY_VAULT_ENTRIES = "vault_entries"
         private const val KEY_PROVIDERS = "ai_providers"
+        private const val KEY_EMERGENCY_LIST = "emergency_contacts_v1"
+        private const val KEY_CARDS = "vault_cards_v1"
     }
 }

@@ -6,15 +6,22 @@ import android.net.Uri
 import android.os.Bundle
 import androidx.core.app.RemoteInput
 import com.bondhu.assistant.accessibility.BondhuAccessibilityService
-import com.bondhu.assistant.accessibility.PendingWaGoalType
+import com.bondhu.assistant.accessibility.PendingGoalType
 import com.bondhu.assistant.notifications.MessageInbox
 import java.net.URLEncoder
 
 /**
- * Handles WhatsApp messages (silent notification RemoteInput reply first, or direct prefilled chat)
- * and WhatsApp voice/video calls (always called ONLY after user confirms YES).
+ * Handles WhatsApp messages (silent RemoteInput reply first, or direct WhatsApp intent
+ * targeting com.whatsapp directly so Chrome never intercepts) and WhatsApp voice/video calls.
  */
 object WhatsAppHelper {
+
+    private fun resolveWhatsAppPackage(context: Context): String? {
+        val pm = context.packageManager
+        return listOf("com.whatsapp", "com.whatsapp.w4b").firstOrNull {
+            pm.getLaunchIntentForPackage(it) != null
+        }
+    }
 
     fun sendMessage(
         context: Context,
@@ -22,7 +29,7 @@ object WhatsAppHelper {
         phoneNumber: String,
         messageText: String
     ): String {
-        // 1. Try instant silent reply via active WhatsApp notification (doesn't even open the app!)
+        // 1. Try instant silent reply via active WhatsApp notification
         val handle = MessageInbox.findReplyHandle(contactName)
         if (handle != null && handle.appName == "WhatsApp") {
             return try {
@@ -37,7 +44,6 @@ object WhatsAppHelper {
                 openPrefilledChat(context, contactName, phoneNumber, messageText)
             }
         }
-        // 2. Otherwise open WhatsApp chat pre-filled (and auto-tap Send if optional helper is ON)
         return openPrefilledChat(context, contactName, phoneNumber, messageText)
     }
 
@@ -51,21 +57,23 @@ object WhatsAppHelper {
         if (waDigits.isBlank()) {
             return "$contactName-এর ফোন নম্বর খুঁজে পাইনি।"
         }
+        val waPkg = resolveWhatsAppPackage(context)
         return try {
             val encoded = URLEncoder.encode(messageText, "UTF-8")
             val uri = Uri.parse("https://api.whatsapp.com/send?phone=$waDigits&text=$encoded")
             val intent = Intent(Intent.ACTION_VIEW, uri).apply {
+                if (waPkg != null) setPackage(waPkg)
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             val helperOn = BondhuAccessibilityService.isEnabled(context)
             if (helperOn) {
-                BondhuAccessibilityService.armGoal(PendingWaGoalType.SEND_MESSAGE)
+                BondhuAccessibilityService.armGoal(PendingGoalType.WA_SEND_MESSAGE, messageText)
             }
             context.startActivity(intent)
             if (helperOn) {
-                "$contactName-কে WhatsApp-এ মেসেজ পাঠাচ্ছি।"
+                "$contactName-কে WhatsApp-এ মেসেজ লিখে পাঠাচ্ছি।"
             } else {
-                "$contactName-এর চ্যাটে মেসেজ লিখে দিয়েছি। সবুজ Send বাটনে একবার ট্যাপ করুন।"
+                "$contactName-এর চ্যাটে মেসেজ লিখে দিয়েছি। সবুজ Send বাটনে ট্যাপ করুন (বা Family Setup-এ Auto-Tap Helper চালু করুন)।"
             }
         } catch (_: Exception) {
             "WhatsApp খুলতে পারিনি।"
@@ -82,15 +90,17 @@ object WhatsAppHelper {
         if (waDigits.isBlank()) {
             return "$contactName-এর ফোন নম্বর খুঁজে পাইনি।"
         }
+        val waPkg = resolveWhatsAppPackage(context)
         return try {
             val helperOn = BondhuAccessibilityService.isEnabled(context)
             if (helperOn) {
                 BondhuAccessibilityService.armGoal(
-                    if (isVideo) PendingWaGoalType.VIDEO_CALL else PendingWaGoalType.VOICE_CALL
+                    if (isVideo) PendingGoalType.WA_VIDEO_CALL else PendingGoalType.WA_VOICE_CALL
                 )
             }
             val uri = Uri.parse("https://api.whatsapp.com/send?phone=$waDigits")
             val intent = Intent(Intent.ACTION_VIEW, uri).apply {
+                if (waPkg != null) setPackage(waPkg)
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             context.startActivity(intent)

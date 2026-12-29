@@ -8,6 +8,7 @@ import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import androidx.fragment.app.FragmentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -47,9 +48,18 @@ class MainActivity : FragmentActivity() {
                 val snapshot by engine.ui.collectAsState()
                 var screen by remember { mutableStateOf(AppScreen.HOME) }
                 var reminders by remember { mutableStateOf(engine.logsStore.loadReminders()) }
-                var emergencyName by remember { mutableStateOf(engine.prefs.emergencyContactName) }
+                var emergencyName by remember { mutableStateOf(engine.primaryEmergencyName()) }
                 var offlineOnly by remember { mutableStateOf(engine.prefs.offlineOnlyMode) }
                 var listeningLabel by remember { mutableStateOf(engine.prefs.listeningMode.label) }
+
+                // Fix system Back button: always return to Home instead of closing the app!
+                BackHandler(enabled = screen != AppScreen.HOME) {
+                    screen = AppScreen.HOME
+                }
+
+                val callPermissionLauncher = rememberLauncherForActivityResult(
+                    contract = ActivityResultContracts.RequestPermission()
+                ) { _ -> }
 
                 val micPermissionLauncher = rememberLauncherForActivityResult(
                     contract = ActivityResultContracts.RequestPermission()
@@ -88,6 +98,13 @@ class MainActivity : FragmentActivity() {
                     ) == PackageManager.PERMISSION_GRANTED
                     if (!hasContacts) {
                         contactsPermissionLauncher.launch(Manifest.permission.READ_CONTACTS)
+                    }
+                    val hasCall = ContextCompat.checkSelfPermission(
+                        this@MainActivity,
+                        Manifest.permission.CALL_PHONE
+                    ) == PackageManager.PERMISSION_GRANTED
+                    if (!hasCall) {
+                        callPermissionLauncher.launch(Manifest.permission.CALL_PHONE)
                     }
                     val hasMic = ContextCompat.checkSelfPermission(
                         this@MainActivity,
@@ -128,7 +145,16 @@ class MainActivity : FragmentActivity() {
                         onStopTap = { engine.stopAll() },
                         onYesTap = { engine.confirmPendingYes() },
                         onNoTap = { engine.confirmPendingNo() },
-                        onCallFamilyTap = { engine.triggerHelpCallFamily() },
+                        onCallFamilyTap = {
+                            val hasCall = ContextCompat.checkSelfPermission(
+                                this@MainActivity,
+                                Manifest.permission.CALL_PHONE
+                            ) == PackageManager.PERMISSION_GRANTED
+                            if (!hasCall) {
+                                callPermissionLauncher.launch(Manifest.permission.CALL_PHONE)
+                            }
+                            engine.triggerHelpCallFamily()
+                        },
                         onOpenReminders = {
                             reminders = engine.logsStore.loadReminders()
                             screen = AppScreen.REMINDERS
@@ -155,6 +181,7 @@ class MainActivity : FragmentActivity() {
                                 id = msg.id
                             )
                         },
+                        onTestAutoRead = { engine.simulateTestMessages() },
                         onQueueReply = { sender, text ->
                             engine.queueWhatsAppReply(sender, text)
                             screen = AppScreen.HOME
@@ -192,13 +219,13 @@ class MainActivity : FragmentActivity() {
                         activity = this@MainActivity,
                         engine = engine,
                         onBack = {
-                            emergencyName = engine.prefs.emergencyContactName
+                            emergencyName = engine.primaryEmergencyName()
                             offlineOnly = engine.prefs.offlineOnlyMode
                             listeningLabel = engine.prefs.listeningMode.label
                             screen = AppScreen.HOME
                         },
                         onSettingsChanged = {
-                            emergencyName = engine.prefs.emergencyContactName
+                            emergencyName = engine.primaryEmergencyName()
                             offlineOnly = engine.prefs.offlineOnlyMode
                             listeningLabel = engine.prefs.listeningMode.label
                         }

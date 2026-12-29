@@ -1,5 +1,6 @@
 package com.bondhu.assistant.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -56,6 +57,12 @@ fun LearningScreen(
 ) {
     var activeLesson by remember { mutableStateOf<LearningLesson?>(null) }
     var stepIndex by remember { mutableIntStateOf(0) }
+
+    // Back button inside a lesson returns to the lesson list first!
+    BackHandler(enabled = activeLesson != null) {
+        activeLesson = null
+        stepIndex = 0
+    }
 
     Column(
         modifier = Modifier

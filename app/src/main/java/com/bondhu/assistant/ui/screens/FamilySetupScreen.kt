@@ -2,6 +2,9 @@ package com.bondhu.assistant.ui.screens
 
 import android.content.Intent
 import android.net.Uri
+import android.provider.ContactsContract
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -22,6 +25,10 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.ArrowDownward
+import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material.icons.rounded.Contacts
+import androidx.compose.material.icons.rounded.CreditCard
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Fingerprint
 import androidx.compose.material.icons.rounded.Lock
@@ -66,8 +73,10 @@ import androidx.compose.ui.unit.dp
 import androidx.fragment.app.FragmentActivity
 import com.bondhu.assistant.accessibility.BondhuAccessibilityService
 import com.bondhu.assistant.core.BondhuEngine
+import com.bondhu.assistant.model.EmergencyContact
 import com.bondhu.assistant.model.LanguagePref
 import com.bondhu.assistant.model.ListeningMode
+import com.bondhu.assistant.model.VaultCard
 import com.bondhu.assistant.notifications.BondhuNotificationListener
 import com.bondhu.assistant.security.BiometricHelper
 import com.bondhu.assistant.ui.theme.BondhuColors
@@ -533,11 +542,116 @@ private fun GeneralSettingsTab(
         )
     }
 
-    SectionCard("Emergency Family Contact") {
+    SectionCard("Emergency Contacts (Priority Order)") {
+        var emergencyList by remember {
+            mutableStateOf(
+                engine.vaultStore.loadEmergencyContacts(
+                    engine.prefs.emergencyContactName,
+                    engine.prefs.emergencyContactPhone
+                )
+            )
+        }
+
+        val contactPickerLauncher = rememberLauncherForActivityResult(
+            contract = ActivityResultContracts.StartActivityForResult()
+        ) { result ->
+            val dataUri = result.data?.data ?: return@rememberLauncherForActivityResult
+            try {
+                context.contentResolver.query(
+                    dataUri,
+                    arrayOf(
+                        ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
+                        ContactsContract.CommonDataKinds.Phone.NUMBER
+                    ),
+                    null, null, null
+                )?.use { cursor ->
+                    if (cursor.moveToFirst()) {
+                        val name = cursor.getString(0)?.trim().orEmpty().ifBlank { "Family" }
+                        val phone = cursor.getString(1)?.trim().orEmpty()
+                        if (phone.isNotBlank()) {
+                            val updated = emergencyList + EmergencyContact(
+                                java.util.UUID.randomUUID().toString(), name, phone
+                            )
+                            emergencyList = updated
+                            engine.vaultStore.saveEmergencyContacts(updated)
+                            engine.prefs.emergencyContactName = updated.first().name
+                            engine.prefs.emergencyContactPhone = updated.first().phone
+                            onSettingsChanged()
+                            savedMsg = "Added $name from phone contacts ✓"
+                        }
+                    }
+                }
+            } catch (_: Exception) {
+                savedMsg = "Could not read contact."
+            }
+        }
+
+        Text(
+            "Priority #1 is called first. If unanswered, say 'Call next' to step through #2, #3, #4…",
+            style = MaterialTheme.typography.labelMedium,
+            color = BondhuColors.MutedInk
+        )
+
+        emergencyList.forEachIndexed { idx, c ->
+            Card(colors = CardDefaults.cardColors(containerColor = BondhuColors.CreamBg)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("#${idx + 1}  ${c.name}", style = MaterialTheme.typography.titleMedium, color = BondhuColors.Ink)
+                        Text(c.phone, style = MaterialTheme.typography.labelMedium, color = BondhuColors.MutedInk)
+                    }
+                    if (idx > 0) {
+                        IconButton(onClick = {
+                            val m = emergencyList.toMutableList()
+                            val tmp = m[idx - 1]; m[idx - 1] = m[idx]; m[idx] = tmp
+                            emergencyList = m
+                            engine.vaultStore.saveEmergencyContacts(m)
+                            engine.prefs.emergencyContactName = m.first().name
+                            engine.prefs.emergencyContactPhone = m.first().phone
+                            onSettingsChanged()
+                        }) { Icon(Icons.Rounded.ArrowUpward, contentDescription = "Move up") }
+                    }
+                    if (idx < emergencyList.lastIndex) {
+                        IconButton(onClick = {
+                            val m = emergencyList.toMutableList()
+                            val tmp = m[idx + 1]; m[idx + 1] = m[idx]; m[idx] = tmp
+                            emergencyList = m
+                            engine.vaultStore.saveEmergencyContacts(m)
+                            engine.prefs.emergencyContactName = m.first().name
+                            engine.prefs.emergencyContactPhone = m.first().phone
+                            onSettingsChanged()
+                        }) { Icon(Icons.Rounded.ArrowDownward, contentDescription = "Move down") }
+                    }
+                    IconButton(onClick = {
+                        val m = emergencyList.filterNot { it.id == c.id }
+                        emergencyList = m
+                        engine.vaultStore.saveEmergencyContacts(m)
+                        engine.prefs.emergencyContactName = m.firstOrNull()?.name ?: "Family"
+                        engine.prefs.emergencyContactPhone = m.firstOrNull()?.phone ?: ""
+                        onSettingsChanged()
+                    }) { Icon(Icons.Rounded.Delete, contentDescription = "Delete", tint = BondhuColors.HelpCoral) }
+                }
+            }
+        }
+
+        OutlinedButton(
+            onClick = {
+                val pick = Intent(Intent.ACTION_PICK, ContactsContract.CommonDataKinds.Phone.CONTENT_URI)
+                contactPickerLauncher.launch(pick)
+            },
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Icon(Icons.Rounded.Contacts, contentDescription = null)
+            Spacer(modifier = Modifier.width(8.dp))
+            Text("Pick From Phone Contacts")
+        }
+
         OutlinedTextField(
             value = emergencyName,
             onValueChange = { emergencyName = it },
-            label = { Text("Name (e.g. Debangshu / Didi)") },
+            label = { Text("Or type Name (e.g. Debangshu / Didi)") },
             singleLine = true,
             modifier = Modifier.fillMaxWidth()
         )
@@ -551,14 +665,25 @@ private fun GeneralSettingsTab(
         )
         Button(
             onClick = {
-                engine.prefs.emergencyContactName = emergencyName.trim().ifBlank { "Family" }
-                engine.prefs.emergencyContactPhone = emergencyPhone.trim()
-                onSettingsChanged()
-                savedMsg = "Emergency contact saved offline ✓"
+                if (emergencyPhone.isNotBlank()) {
+                    val updated = emergencyList + EmergencyContact(
+                        java.util.UUID.randomUUID().toString(),
+                        emergencyName.trim().ifBlank { "Family" },
+                        emergencyPhone.trim()
+                    )
+                    emergencyList = updated
+                    engine.vaultStore.saveEmergencyContacts(updated)
+                    engine.prefs.emergencyContactName = updated.first().name
+                    engine.prefs.emergencyContactPhone = updated.first().phone
+                    emergencyName = ""
+                    emergencyPhone = ""
+                    onSettingsChanged()
+                    savedMsg = "Emergency contact added offline ✓"
+                }
             },
             colors = ButtonDefaults.buttonColors(containerColor = BondhuColors.LeafGreen)
         ) {
-            Text("Save Contact")
+            Text("Add Contact Manually")
         }
         if (savedMsg.isNotBlank()) Text(savedMsg, color = BondhuColors.LeafGreen)
     }
@@ -664,7 +789,9 @@ private fun FreeAiTab(engine: BondhuEngine) {
 @Composable
 private fun OfflineVaultTab(engine: BondhuEngine) {
     var entries by remember { mutableStateOf(engine.vaultStore.loadEntries()) }
+    var cards by remember { mutableStateOf(engine.vaultStore.loadCards()) }
     var showAdd by remember { mutableStateOf(false) }
+    var showAddCard by remember { mutableStateOf(false) }
 
     Card(
         shape = RoundedCornerShape(18.dp),
@@ -674,11 +801,111 @@ private fun OfflineVaultTab(engine: BondhuEngine) {
             Icon(Icons.Rounded.Shield, contentDescription = null, tint = BondhuColors.LeafGreen)
             Spacer(modifier = Modifier.width(10.dp))
             Text(
-                text = "Encrypted offline Vault (AES-256). Any matching value is replaced with [PLACEHOLDER] before free AI ever sees a prompt. Never store ATM PINs here.",
+                text = "Encrypted offline Vault (AES-256). Real values NEVER leave this phone for free AI. Never store physical ATM PINs.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = BondhuColors.Ink
             )
         }
+    }
+
+    // Encrypted 2-Card Vault (Credit / Debit — NO ATM PIN!)
+    SectionCard("Saved Cards (Max 2 • Encrypted Offline)") {
+        Text(
+            "Only used after you confirm 'Yes' on official sources. Physical ATM PIN is never stored.",
+            style = MaterialTheme.typography.labelMedium,
+            color = BondhuColors.MutedInk
+        )
+        cards.forEach { card ->
+            Card(colors = CardDefaults.cardColors(containerColor = BondhuColors.CreamBg)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Rounded.CreditCard, contentDescription = null, tint = BondhuColors.CalmTeal)
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("${card.nickname} • ${card.cardType}", style = MaterialTheme.typography.titleMedium, color = BondhuColors.Ink)
+                        Text(
+                            "${card.bankName} • •••• ${card.cardNumber.takeLast(4)} • Exp ${card.expiry}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = BondhuColors.MutedInk
+                        )
+                    }
+                    IconButton(onClick = {
+                        val updated = cards.filterNot { it.id == card.id }
+                        cards = updated
+                        engine.vaultStore.saveCards(updated)
+                    }) {
+                        Icon(Icons.Rounded.Delete, contentDescription = "Delete card", tint = BondhuColors.HelpCoral)
+                    }
+                }
+            }
+        }
+        if (cards.size < 2) {
+            OutlinedButton(
+                onClick = { showAddCard = true },
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Icon(Icons.Rounded.Add, contentDescription = null)
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Add Credit / Debit Card (${cards.size}/2)")
+            }
+        }
+    }
+
+    if (showAddCard) {
+        var cardType by remember { mutableStateOf("DEBIT") }
+        var nickname by remember { mutableStateOf("") }
+        var bankName by remember { mutableStateOf("") }
+        var holderName by remember { mutableStateOf("") }
+        var cardNumber by remember { mutableStateOf("") }
+        var expiry by remember { mutableStateOf("") }
+        var cvv by remember { mutableStateOf("") }
+
+        AlertDialog(
+            onDismissRequest = { showAddCard = false },
+            title = { Text("Add Card (Encrypted Offline)") },
+            text = {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(selected = cardType == "DEBIT", onClick = { cardType = "DEBIT" }, label = { Text("Debit Card") })
+                        FilterChip(selected = cardType == "CREDIT", onClick = { cardType = "CREDIT" }, label = { Text("Credit Card") })
+                    }
+                    OutlinedTextField(value = nickname, onValueChange = { nickname = it }, label = { Text("Nickname (e.g. Baba HDFC)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = bankName, onValueChange = { bankName = it }, label = { Text("Bank name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = holderName, onValueChange = { holderName = it }, label = { Text("Name on card") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = cardNumber, onValueChange = { cardNumber = it.filter { c -> c.isDigit() }.take(19) }, label = { Text("Card number") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), visualTransformation = PasswordVisualTransformation(), singleLine = true, modifier = Modifier.fillMaxWidth())
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(value = expiry, onValueChange = { expiry = it.take(5) }, label = { Text("MM/YY") }, singleLine = true, modifier = Modifier.weight(1f))
+                        OutlinedTextField(value = cvv, onValueChange = { cvv = it.filter { c -> c.isDigit() }.take(4) }, label = { Text("CVV") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword), visualTransformation = PasswordVisualTransformation(), singleLine = true, modifier = Modifier.weight(1f))
+                    }
+                    Text("Never enter your physical ATM PIN here.", style = MaterialTheme.typography.labelMedium, color = BondhuColors.HelpCoral)
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    if (cardNumber.length >= 12 && expiry.isNotBlank() && cvv.length >= 3) {
+                        val updated = cards + VaultCard(
+                            id = java.util.UUID.randomUUID().toString(),
+                            nickname = nickname.ifBlank { "$bankName $cardType" },
+                            bankName = bankName,
+                            cardType = cardType,
+                            holderName = holderName,
+                            cardNumber = cardNumber,
+                            expiry = expiry,
+                            cvv = cvv
+                        )
+                        cards = updated
+                        engine.vaultStore.saveCards(updated)
+                        showAddCard = false
+                    }
+                }) { Text("Save Card Offline") }
+            },
+            dismissButton = { TextButton(onClick = { showAddCard = false }) { Text("Cancel") } }
+        )
     }
 
     Button(

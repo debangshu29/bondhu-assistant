@@ -11,6 +11,8 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.IBinder
+import android.os.VibrationEffect
+import android.os.Vibrator
 import android.provider.Settings
 import android.util.TypedValue
 import android.view.Gravity
@@ -32,16 +34,22 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlin.math.abs
+import kotlin.math.hypot
 
 /**
  * Lightweight draggable floating Bondhu character overlay.
- * Tap Bondhu on top of ANY app to talk with Smart Hybrid listening!
+ * Includes a smooth red drag-to-remove (×) drop target at the bottom center!
  */
 class FloatingBondhuService : Service() {
 
     private lateinit var windowManager: WindowManager
     private lateinit var bubbleView: FloatingBondhuView
     private lateinit var bubbleParams: WindowManager.LayoutParams
+
+    private var dismissZoneView: LinearLayout? = null
+    private var dismissCircle: TextView? = null
+    private var dismissLabel: TextView? = null
+    private var isOverDismiss = false
 
     private var cardView: LinearLayout? = null
     private var cardStatusText: TextView? = null
@@ -105,29 +113,26 @@ class FloatingBondhuService : Service() {
             .build()
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            startForeground(
-                NOTIF_ID,
-                notif,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
-            )
+            startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
         } else {
             startForeground(NOTIF_ID, notif)
         }
     }
 
-    private fun addBubble() {
-        val sizePx = dp(78)
-        val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+    private fun overlayWindowType(): Int =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
         } else {
             @Suppress("DEPRECATION")
             WindowManager.LayoutParams.TYPE_PHONE
         }
 
+    private fun addBubble() {
+        val sizePx = dp(78)
         bubbleParams = WindowManager.LayoutParams(
             sizePx,
             sizePx,
-            type,
+            overlayWindowType(),
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
             PixelFormat.TRANSLUCENT
@@ -154,24 +159,44 @@ class FloatingBondhuService : Service() {
                     touchX = event.rawX
                     touchY = event.rawY
                     moved = false
+                    isOverDismiss = false
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
                     val dx = (event.rawX - touchX).toInt()
                     val dy = (event.rawY - touchY).toInt()
-                    if (abs(dx) > 10 || abs(dy) > 10) {
+                    if (abs(dx) > 12 || abs(dy) > 12) {
                         moved = true
+                        showDismissZone()
                         bubbleParams.x = startX + dx
                         bubbleParams.y = startY + dy
                         windowManager.updateViewLayout(bubbleView, bubbleParams)
+
+                        val screenW = resources.displayMetrics.widthPixels
+                        val screenH = resources.displayMetrics.heightPixels
+                        val targetCx = screenW / 2f
+                        val targetCy = screenH - dp(110).toFloat()
+                        val bubbleCx = bubbleParams.x + sizePx / 2f
+                        val bubbleCy = bubbleParams.y + sizePx / 2f
+                        val dist = hypot((bubbleCx - targetCx).toDouble(), (bubbleCy - targetCy).toDouble())
+                        val nowOver = dist < dp(86)
+                        if (nowOver != isOverDismiss) {
+                            isOverDismiss = nowOver
+                            updateDismissHighlight(nowOver)
+                            if (nowOver) vibrateTick()
+                        }
                     }
                     true
                 }
                 MotionEvent.ACTION_UP -> {
                     if (!moved) {
                         engine.onBondhuTapped()
+                    } else if (isOverDismiss) {
+                        hideDismissZone()
+                        engine.setFloatingActive(false)
+                        stopSelf()
                     } else {
-                        // Gently snap to nearest screen edge so Bondhu stays out of the way
+                        hideDismissZone()
                         val screenW = resources.displayMetrics.widthPixels
                         bubbleParams.x = if (bubbleParams.x + sizePx / 2 < screenW / 2) dp(8) else screenW - sizePx - dp(8)
                         bubbleParams.y = bubbleParams.y.coerceIn(dp(60), resources.displayMetrics.heightPixels - sizePx - dp(120))
@@ -188,15 +213,122 @@ class FloatingBondhuService : Service() {
         windowManager.addView(bubbleView, bubbleParams)
     }
 
-    private fun ensureCardVisible() {
-        if (cardView != null) return
-        val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
-        } else {
-            @Suppress("DEPRECATION")
-            WindowManager.LayoutParams.TYPE_PHONE
+    private fun showDismissZone() {
+        if (dismissZoneView != null) return
+        val wrapper = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            alpha = 0f
+        }
+        val circle = TextView(this).apply {
+            text = "×"
+            gravity = Gravity.CENTER
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 30f)
+            setTextColor(Color.WHITE)
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Color.parseColor("#803A2B24"))
+                setStroke(dp(2), Color.WHITE)
+            }
+        }
+        val label = TextView(this).apply {
+            text = "Drag here to hide"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.WHITE)
+            setPadding(dp(10), dp(4), dp(10), dp(4))
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#993A2B24"))
+                cornerRadius = dp(12).toFloat()
+            }
+        }
+        wrapper.addView(circle, LinearLayout.LayoutParams(dp(64), dp(64)))
+        wrapper.addView(label, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { topMargin = dp(6) })
+
+        val params = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            overlayWindowType(),
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+            y = dp(64)
         }
 
+        dismissCircle = circle
+        dismissLabel = label
+        dismissZoneView = wrapper
+        windowManager.addView(wrapper, params)
+        wrapper.animate().alpha(1f).setDuration(160).start()
+    }
+
+    private fun updateDismissHighlight(over: Boolean) {
+        val circle = dismissCircle ?: return
+        val label = dismissLabel ?: return
+        if (over) {
+            circle.background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Color.parseColor("#FFE53935"))
+                setStroke(dp(3), Color.WHITE)
+            }
+            circle.animate().scaleX(1.28f).scaleY(1.28f).setDuration(130).start()
+            label.text = "Release to remove"
+            label.background = GradientDrawable().apply {
+                setColor(Color.parseColor("#FFE53935"))
+                cornerRadius = dp(12).toFloat()
+            }
+            bubbleView.animate().alpha(0.7f).scaleX(0.85f).scaleY(0.85f).setDuration(120).start()
+        } else {
+            circle.background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Color.parseColor("#803A2B24"))
+                setStroke(dp(2), Color.WHITE)
+            }
+            circle.animate().scaleX(1f).scaleY(1f).setDuration(130).start()
+            label.text = "Drag here to hide"
+            label.background = GradientDrawable().apply {
+                setColor(Color.parseColor("#993A2B24"))
+                cornerRadius = dp(12).toFloat()
+            }
+            bubbleView.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(120).start()
+        }
+    }
+
+    private fun hideDismissZone() {
+        dismissZoneView?.let {
+            try {
+                windowManager.removeView(it)
+            } catch (_: Exception) {
+            }
+        }
+        dismissZoneView = null
+        dismissCircle = null
+        dismissLabel = null
+        isOverDismiss = false
+        if (::bubbleView.isInitialized) {
+            bubbleView.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(120).start()
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun vibrateTick() {
+        try {
+            val v = getSystemService(Context.VIBRATOR_SERVICE) as Vibrator
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                v.vibrate(VibrationEffect.createOneShot(45, VibrationEffect.DEFAULT_AMPLITUDE))
+            } else {
+                v.vibrate(45)
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun ensureCardVisible() {
+        if (cardView != null) return
         val container = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(18), dp(14), dp(18), dp(14))
@@ -220,19 +352,10 @@ class FloatingBondhuService : Service() {
         }
 
         val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-
-        val doneBtn = makePillButton("Done ✓", "#4F9A58") {
-            engine.finishListeningNow()
-        }
-        val yesBtn = makePillButton("Yes", "#4F9A58") {
-            engine.confirmPendingYes()
-        }
-        val noBtn = makePillButton("No", "#D65146") {
-            engine.confirmPendingNo()
-        }
-        val stopBtn = makePillButton("Stop", "#D65146") {
-            engine.stopAll()
-        }
+        val doneBtn = makePillButton("Done ✓", "#4F9A58") { engine.finishListeningNow() }
+        val yesBtn = makePillButton("Yes", "#4F9A58") { engine.confirmPendingYes() }
+        val noBtn = makePillButton("No", "#D65146") { engine.confirmPendingNo() }
+        val stopBtn = makePillButton("Stop", "#D65146") { engine.stopAll() }
 
         row.addView(doneBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(6) })
         row.addView(yesBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(6) })
@@ -246,7 +369,7 @@ class FloatingBondhuService : Service() {
         val params = WindowManager.LayoutParams(
             resources.displayMetrics.widthPixels - dp(32),
             WindowManager.LayoutParams.WRAP_CONTENT,
-            type,
+            overlayWindowType(),
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
             PixelFormat.TRANSLUCENT
         ).apply {
@@ -324,6 +447,7 @@ class FloatingBondhuService : Service() {
 
     override fun onDestroy() {
         scope.cancel()
+        hideDismissZone()
         removeCard()
         if (::bubbleView.isInitialized) {
             try {

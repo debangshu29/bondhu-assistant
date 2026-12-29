@@ -167,9 +167,26 @@ data class NetworkAuditItem(
     val status: String // "OK", "BLOCKED_OFFLINE", "FALLBACK", "ERROR"
 )
 
+data class EmergencyContact(
+    val id: String,
+    val name: String,
+    val phone: String
+)
+
+data class VaultCard(
+    val id: String,
+    val nickname: String,
+    val bankName: String,
+    val cardType: String, // "DEBIT" or "CREDIT"
+    val holderName: String,
+    val cardNumber: String,
+    val expiry: String,   // MM/YY
+    val cvv: String
+)
+
 data class PendingConfirmation(
     val promptText: String,
-    val onYesAction: String, // e.g. "CALL_EMERGENCY", "DIAL_CONTACT:name|phone", "WA_SEND:name|phone|text", "WA_CALL:name|phone|video"
+    val onYesAction: String, // CALL_EMERGENCY_NEXT, DIAL_CONTACT, WA_SEND, WA_CALL, SUBMIT_OTP
     val label: String
 )
 
