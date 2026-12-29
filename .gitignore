@@ -1,0 +1,19 @@
+# Gradle & Android build outputs
+*.iml
+.gradle/
+.kotlin/
+.idea/
+build/
+app/build/
+update_server/
+local.properties
+*.apk
+*.aab
+*.keystore
+*.jks
+captures/
+.externalNativeBuild/
+.cxx/
+*.log
+.DS_Store
+Thumbs.db

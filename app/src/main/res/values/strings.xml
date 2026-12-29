@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Bondhu</string>
+    <string name="floating_notif_title">Bondhu is nearby to help</string>
+    <string name="floating_notif_text">Tap the cute Bondhu bubble anytime to talk.</string>
+    <string name="channel_assistant">Bondhu Assistant</string>
+    <string name="channel_reminders">Medicine &amp; Daily Reminders</string>
+</resources>

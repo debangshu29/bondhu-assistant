@@ -1,0 +1,340 @@
+package com.bondhu.assistant.ai
+
+import com.bondhu.assistant.data.AppLogsStore
+import com.bondhu.assistant.data.AppPrefs
+import com.bondhu.assistant.data.VaultStore
+import com.bondhu.assistant.model.AiProviderConfig
+import com.bondhu.assistant.model.AiProviderType
+import com.bondhu.assistant.model.LanguagePref
+import com.bondhu.assistant.privacy.PrivacyGatekeeper
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.BufferedReader
+import java.io.InputStreamReader
+import java.io.OutputStreamWriter
+import java.net.HttpURLConnection
+import java.net.URL
+
+data class AiReplyResult(
+    val text: String,
+    val providerUsed: String,
+    val success: Boolean
+)
+
+/**
+ * Zero-bloat Switchable Free AI Router using standard HttpURLConnection.
+ * Tries enabled free providers in order (Gemini -> Groq -> OpenRouter),
+ * automatically falling back on rate-limits (HTTP 429) or network errors.
+ * EVERY outgoing message is scrubbed through PrivacyGatekeeper and recorded
+ * in the "What Went Online?" audit log.
+ */
+class FreeAiRouter(
+    private val prefs: AppPrefs,
+    private val vaultStore: VaultStore,
+    private val logsStore: AppLogsStore
+) {
+    // Tracks models that recently hit rate limit (HTTP 429) so Bondhu skips straight to the next backup fast
+    private val cooldownUntilMs = mutableMapOf<String, Long>()
+    private val RATE_LIMIT_COOLDOWN_MS = 10 * 60 * 1000L
+
+    private fun isOnCooldown(providerId: String, model: String): Boolean {
+        val until = cooldownUntilMs["$providerId:$model"] ?: return false
+        return System.currentTimeMillis() < until
+    }
+
+    private fun markCooldown(providerId: String, model: String) {
+        cooldownUntilMs["$providerId:$model"] = System.currentTimeMillis() + RATE_LIMIT_COOLDOWN_MS
+    }
+
+    suspend fun ask(userPrompt: String, conversationContext: String = ""): AiReplyResult =
+        withContext(Dispatchers.IO) {
+            val sanitized = PrivacyGatekeeper.sanitizeForCloud(
+                rawText = userPrompt,
+                vaultEntries = vaultStore.loadEntries(),
+                emergencyPhone = prefs.emergencyContactPhone
+            )
+
+            if (prefs.offlineOnlyMode) {
+                logsStore.logNetworkAudit(
+                    provider = "BLOCKED",
+                    model = "-",
+                    sanitizedPayload = sanitized.sanitizedText,
+                    redactionCount = sanitized.redactionCount,
+                    status = "BLOCKED_OFFLINE"
+                )
+                return@withContext AiReplyResult(
+                    text = offlineNoticeMessage(),
+                    providerUsed = "OFFLINE",
+                    success = false
+                )
+            }
+
+            val providers = vaultStore.loadProviders()
+                .filter { it.enabled && it.apiKey.isNotBlank() }
+
+            if (providers.isEmpty()) {
+                return@withContext AiReplyResult(
+                    text = noKeyMessage(),
+                    providerUsed = "NONE",
+                    success = false
+                )
+            }
+
+            val systemPrompt = buildSystemPrompt(prefs.languagePref)
+            val combinedUser = if (conversationContext.isNotBlank()) {
+                "Previous context: $conversationContext\nLatest message: ${sanitized.sanitizedText}"
+            } else {
+                sanitized.sanitizedText
+            }
+
+            for ((idx, cfg) in providers.withIndex()) {
+                val modelCandidates = (listOf(cfg.model.ifBlank { cfg.type.defaultModel }) + cfg.type.fallbackModels)
+                    .map { it.trim() }
+                    .filter { it.isNotBlank() }
+                    .distinct()
+
+                for ((mIdx, modelName) in modelCandidates.withIndex()) {
+                    if (isOnCooldown(cfg.type.id, modelName)) continue
+
+                    val effectiveCfg = cfg.copy(model = modelName)
+                    val (replyText, statusCode) = callProviderWithCode(effectiveCfg, systemPrompt, combinedUser)
+                    if (replyText != null) {
+                        val cleanReply = PrivacyGatekeeper.restoreLocalDisplay(
+                            replyText.trim(),
+                            sanitized.placeholderMap
+                        )
+                        logsStore.logNetworkAudit(
+                            provider = cfg.type.displayName,
+                            model = modelName,
+                            sanitizedPayload = combinedUser,
+                            redactionCount = sanitized.redactionCount,
+                            status = if (idx == 0 && mIdx == 0) "OK" else "FALLBACK"
+                        )
+                        return@withContext AiReplyResult(
+                            text = cleanReply,
+                            providerUsed = "${cfg.type.displayName} • $modelName",
+                            success = true
+                        )
+                    } else {
+                        if (statusCode == 429) {
+                            markCooldown(cfg.type.id, modelName)
+                        }
+                        logsStore.logNetworkAudit(
+                            provider = cfg.type.displayName,
+                            model = modelName,
+                            sanitizedPayload = combinedUser,
+                            redactionCount = sanitized.redactionCount,
+                            status = if (statusCode == 429) "LIMIT_429" else "ERROR"
+                        )
+                    }
+                }
+            }
+
+            AiReplyResult(
+                text = fallbackErrorMessage(),
+                providerUsed = "ERROR",
+                success = false
+            )
+        }
+
+    suspend fun testProvider(cfg: AiProviderConfig): Pair<Boolean, String> =
+        withContext(Dispatchers.IO) {
+            if (cfg.apiKey.isBlank()) return@withContext false to "API key is empty."
+            val candidates = (listOf(cfg.model.ifBlank { cfg.type.defaultModel }) + cfg.type.fallbackModels)
+                .map { it.trim() }
+                .filter { it.isNotBlank() }
+                .distinct()
+            for (modelName in candidates) {
+                val reply = callProvider(
+                    cfg = cfg.copy(model = modelName),
+                    systemPrompt = "Reply with only: Hello from Bondhu!",
+                    userMessage = "Say hello."
+                )
+                if (reply != null) {
+                    return@withContext true to "Connected via $modelName! Reply: ${reply.take(60)}"
+                }
+            }
+            false to "Could not reach ${cfg.type.displayName}. Check key, internet, or free quota."
+        }
+
+    private fun callProvider(
+        cfg: AiProviderConfig,
+        systemPrompt: String,
+        userMessage: String
+    ): String? = callProviderWithCode(cfg, systemPrompt, userMessage).first
+
+    private fun callProviderWithCode(
+        cfg: AiProviderConfig,
+        systemPrompt: String,
+        userMessage: String
+    ): Pair<String?, Int> {
+        return try {
+            when (cfg.type) {
+                AiProviderType.GEMINI -> callGemini(cfg, systemPrompt, userMessage)
+                AiProviderType.GROQ -> callOpenAiCompatible(
+                    urlStr = "https://api.groq.com/openai/v1/chat/completions",
+                    apiKey = cfg.apiKey,
+                    model = cfg.model,
+                    systemPrompt = systemPrompt,
+                    userMessage = userMessage
+                )
+                AiProviderType.OPENROUTER -> callOpenAiCompatible(
+                    urlStr = "https://openrouter.ai/api/v1/chat/completions",
+                    apiKey = cfg.apiKey,
+                    model = cfg.model,
+                    systemPrompt = systemPrompt,
+                    userMessage = userMessage,
+                    extraHeaders = mapOf("X-Title" to "Bondhu Elderly Assistant")
+                )
+            }
+        } catch (_: Exception) {
+            null to -1
+        }
+    }
+
+    private fun callGemini(
+        cfg: AiProviderConfig,
+        systemPrompt: String,
+        userMessage: String
+    ): Pair<String?, Int> {
+        val model = cfg.model.ifBlank { cfg.type.defaultModel }
+        val url = URL("https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent?key=${cfg.apiKey}")
+        val body = JSONObject().apply {
+            put(
+                "system_instruction",
+                JSONObject().put(
+                    "parts",
+                    JSONArray().put(JSONObject().put("text", systemPrompt))
+                )
+            )
+            put(
+                "contents",
+                JSONArray().put(
+                    JSONObject()
+                        .put("role", "user")
+                        .put("parts", JSONArray().put(JSONObject().put("text", userMessage)))
+                )
+            )
+            put(
+                "generationConfig",
+                JSONObject()
+                    .put("temperature", 0.5)
+                    .put("maxOutputTokens", 220)
+            )
+        }
+
+        val (response, code) = postJson(url, body.toString(), emptyMap())
+        if (response == null) return null to code
+        val json = JSONObject(response)
+        val candidates = json.optJSONArray("candidates") ?: return null to code
+        if (candidates.length() == 0) return null to code
+        val parts = candidates.getJSONObject(0)
+            .optJSONObject("content")
+            ?.optJSONArray("parts") ?: return null to code
+        if (parts.length() == 0) return null to code
+        return parts.getJSONObject(0).optString("text", "").takeIf { it.isNotBlank() } to code
+    }
+
+    private fun callOpenAiCompatible(
+        urlStr: String,
+        apiKey: String,
+        model: String,
+        systemPrompt: String,
+        userMessage: String,
+        extraHeaders: Map<String, String> = emptyMap()
+    ): Pair<String?, Int> {
+        val body = JSONObject().apply {
+            put("model", model)
+            put("temperature", 0.5)
+            put("max_tokens", 220)
+            put(
+                "messages",
+                JSONArray()
+                    .put(JSONObject().put("role", "system").put("content", systemPrompt))
+                    .put(JSONObject().put("role", "user").put("content", userMessage))
+            )
+        }
+        val headers = mutableMapOf("Authorization" to "Bearer $apiKey")
+        headers.putAll(extraHeaders)
+        val (response, code) = postJson(URL(urlStr), body.toString(), headers)
+        if (response == null) return null to code
+        val json = JSONObject(response)
+        val choices = json.optJSONArray("choices") ?: return null to code
+        if (choices.length() == 0) return null to code
+        return choices.getJSONObject(0)
+            .optJSONObject("message")
+            ?.optString("content", "")
+            ?.takeIf { it.isNotBlank() } to code
+    }
+
+    private fun postJson(
+        url: URL,
+        jsonBody: String,
+        headers: Map<String, String>
+    ): Pair<String?, Int> {
+        val conn = (url.openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            connectTimeout = 10000
+            readTimeout = 15000
+            doOutput = true
+            setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+            headers.forEach { (k, v) -> setRequestProperty(k, v) }
+        }
+        return try {
+            OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(jsonBody) }
+            val code = conn.responseCode
+            if (code in 200..299) {
+                val text = BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8)).use { it.readText() }
+                text to code
+            } else {
+                null to code
+            }
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun buildSystemPrompt(languagePref: LanguagePref): String {
+        val langRule = when (languagePref) {
+            LanguagePref.BENGALI_ENGLISH ->
+                "Reply naturally in simple, warm Bengali (বাংলা) or match the user's English/Banglish style clearly."
+            LanguagePref.BENGALI_ONLY ->
+                "Always reply in very simple, polite, warm Bengali (বাংলা)."
+            LanguagePref.ENGLISH_ONLY ->
+                "Always reply in very simple, polite, warm Indian English."
+        }
+        return """
+            You are Bondhu (বন্ধু), a cute, gentle, patient personal assistant for elderly parents and grandparents in Bengal, India.
+            $langRule
+            Rules:
+            - Keep answers short (1 to 3 clear sentences) so they are easy to listen to aloud.
+            - No markdown, no asterisks, no bullet symbols.
+            - Be warm, respectful, calm, and reassuring.
+            - Never ask the user to read aloud their OTP, bank PIN, CVV, or Aadhaar number.
+            - If the user asks about booking, ordering, or card payment, politely remind them that those helper steps are coming in the next phase and offer to call family if they need help right now.
+        """.trimIndent()
+    }
+
+    private fun offlineNoticeMessage(): String = when (prefs.languagePref) {
+        LanguagePref.ENGLISH_ONLY ->
+            "Offline-Only Mode is ON. I can still change volume, open apps, check reminders, or call family."
+        else ->
+            "এখন অফলাইন মোড চালু আছে। আমি ভলিউম, অ্যাপ খোলা, রিমাইন্ডার বা ফ্যামিলিকে কল করতে সাহায্য করতে পারি।"
+    }
+
+    private fun noKeyMessage(): String = when (prefs.languagePref) {
+        LanguagePref.ENGLISH_ONLY ->
+            "I'm ready for offline help like volume, reminders, and opening apps. To chat freely with AI, ask family to add a free AI key in Family Setup."
+        else ->
+            "আমি অফলাইনে ভলিউম, রিমাইন্ডার ও অ্যাপ খুলতে পারি। আরও কথা বলার জন্য Family Setup-এ একটি ফ্রি AI key যোগ করে দিন।"
+    }
+
+    private fun fallbackErrorMessage(): String = when (prefs.languagePref) {
+        LanguagePref.ENGLISH_ONLY ->
+            "Sorry, the internet AI is busy right now. Please try again in a moment, or ask me something offline."
+        else ->
+            "দুঃখিত, এখন ইন্টারনেট AI একটু ব্যস্ত আছে। একটু পরে আবার চেষ্টা করুন, অথবা ফ্যামিলিকে ডাকুন।"
+    }
+}

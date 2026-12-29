@@ -1,0 +1,62 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Subtle warm halo -->
+    <path
+        android:fillColor="#40FFD08A"
+        android:pathData="M54,18 A36,36 0 1,1 53.9,18 Z" />
+    <!-- Little stem -->
+    <path
+        android:pathData="M54,28 C54,23 55,19 56,17"
+        android:strokeWidth="3.2"
+        android:strokeColor="#4D8B55"
+        android:strokeLineCap="round" />
+    <!-- Cute green sprout leaf right -->
+    <path
+        android:fillColor="#63B86A"
+        android:pathData="M55,20 C60,12 69,13 70,19 C65,24 58,24 55,20 Z" />
+    <!-- Cute green sprout leaf left -->
+    <path
+        android:fillColor="#7CCF7F"
+        android:pathData="M54,21 C49,14 42,15 41,20 C45,24 51,24 54,21 Z" />
+    <!-- Chubby warm cream body -->
+    <path
+        android:fillColor="#FFFDF8"
+        android:strokeWidth="2.8"
+        android:strokeColor="#E89D4A"
+        android:pathData="M54,27 C72,27 83,39 83,56 C83,73 71,82 54,82 C37,82 25,73 25,56 C25,39 36,27 54,27 Z" />
+    <!-- Soft tummy glow -->
+    <path
+        android:fillColor="#26FFB74D"
+        android:pathData="M54,60 C65,60 72,66 72,72 C72,77 64,80 54,80 C44,80 36,77 36,72 C36,66 43,60 54,60 Z" />
+    <!-- Rosy cheeks -->
+    <path
+        android:fillColor="#66FF8A80"
+        android:pathData="M35.5,58 A5.5,3.8 0 1,1 35.4,58 Z" />
+    <path
+        android:fillColor="#66FF8A80"
+        android:pathData="M72.5,58 A5.5,3.8 0 1,1 72.4,58 Z" />
+    <!-- Left eye -->
+    <path
+        android:fillColor="#3A2B24"
+        android:pathData="M42,49 A4.8,5.4 0 1,1 41.9,49 Z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M40.5,47.5 A1.8,1.8 0 1,1 40.4,47.5 Z" />
+    <!-- Right eye -->
+    <path
+        android:fillColor="#3A2B24"
+        android:pathData="M66,49 A4.8,5.4 0 1,1 65.9,49 Z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M64.5,47.5 A1.8,1.8 0 1,1 64.4,47.5 Z" />
+    <!-- Sweet smile -->
+    <path
+        android:pathData="M47,59 Q54,66 61,59"
+        android:strokeWidth="3.2"
+        android:strokeColor="#3A2B24"
+        android:strokeLineCap="round" />
+</vector>
