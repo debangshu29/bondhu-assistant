@@ -12,8 +12,8 @@ android {
         applicationId = "com.bondhu.assistant"
         minSdk = 26
         targetSdk = 35
-        versionCode = 9
-        versionName = "0.5.0-phase2.6"
+        versionCode = 10
+        versionName = "0.6.0-bilingual"
 
         vectorDrawables {
             useSupportLibrary = true
@@ -68,6 +68,7 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.7")
     implementation("androidx.fragment:fragment-ktx:1.8.5")
     implementation("androidx.biometric:biometric:1.1.0")
+    implementation("com.google.mlkit:translate:17.0.3")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
 
     testImplementation("junit:junit:4.13.2")

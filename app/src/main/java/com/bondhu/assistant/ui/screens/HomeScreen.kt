@@ -62,6 +62,8 @@ fun HomeScreen(
     emergencyName: String,
     offlineOnlyMode: Boolean,
     listeningModeLabel: String,
+    isBengaliSpeech: Boolean,
+    onToggleQuickLanguage: () -> Unit,
     onTalkTap: () -> Unit,
     onDoneTap: () -> Unit,
     onStopTap: () -> Unit,
@@ -102,17 +104,37 @@ fun HomeScreen(
                     color = if (offlineOnlyMode) BondhuColors.LeafGreen else BondhuColors.MutedInk
                 )
             }
-            Surface(
-                shape = CircleShape,
-                color = BondhuColors.WarmPeach,
-                modifier = Modifier.size(48.dp)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                IconButton(onClick = onOpenFamilySetup) {
-                    Icon(
-                        imageVector = Icons.Rounded.Settings,
-                        contentDescription = "Family Setup",
-                        tint = BondhuColors.Ink
+                // 1-tap BN / EN quick voice switch right on Home Screen!
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = if (isBengaliSpeech) BondhuColors.CalmTeal else BondhuColors.Marigold,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .clickable(onClick = onToggleQuickLanguage)
+                ) {
+                    Text(
+                        text = if (isBengaliSpeech) "বাংলা" else "EN",
+                        color = Color.White,
+                        style = MaterialTheme.typography.labelLarge,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
                     )
+                }
+                Surface(
+                    shape = CircleShape,
+                    color = BondhuColors.WarmPeach,
+                    modifier = Modifier.size(48.dp)
+                ) {
+                    IconButton(onClick = onOpenFamilySetup) {
+                        Icon(
+                            imageVector = Icons.Rounded.Settings,
+                            contentDescription = "Family Setup",
+                            tint = BondhuColors.Ink
+                        )
+                    }
                 }
             }
         }

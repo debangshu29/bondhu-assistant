@@ -19,6 +19,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
+import com.bondhu.assistant.model.LanguagePref
 import com.bondhu.assistant.notifications.BondhuNotificationListener
 import com.bondhu.assistant.overlay.FloatingBondhuService
 import com.bondhu.assistant.reminders.ReminderScheduler
@@ -65,6 +66,9 @@ class MainActivity : FragmentActivity() {
                 var emergencyName by remember { mutableStateOf(engine.primaryEmergencyName()) }
                 var offlineOnly by remember { mutableStateOf(engine.prefs.offlineOnlyMode) }
                 var listeningLabel by remember { mutableStateOf(engine.prefs.listeningMode.label) }
+                var isBengaliSpeech by remember {
+                    mutableStateOf(engine.prefs.languagePref != LanguagePref.ENGLISH_ONLY)
+                }
 
                 // Fix system Back button: always return to Home instead of closing the app!
                 BackHandler(enabled = screen != AppScreen.HOME) {
@@ -155,6 +159,12 @@ class MainActivity : FragmentActivity() {
                         emergencyName = emergencyName,
                         offlineOnlyMode = offlineOnly,
                         listeningModeLabel = listeningLabel,
+                        isBengaliSpeech = isBengaliSpeech,
+                        onToggleQuickLanguage = {
+                            val next = if (isBengaliSpeech) LanguagePref.ENGLISH_ONLY else LanguagePref.BENGALI_ENGLISH
+                            engine.prefs.languagePref = next
+                            isBengaliSpeech = next != LanguagePref.ENGLISH_ONLY
+                        },
                         onTalkTap = { handleTalk() },
                         onDoneTap = { engine.finishListeningNow() },
                         onStopTap = { engine.stopAll() },
@@ -237,12 +247,14 @@ class MainActivity : FragmentActivity() {
                             emergencyName = engine.primaryEmergencyName()
                             offlineOnly = engine.prefs.offlineOnlyMode
                             listeningLabel = engine.prefs.listeningMode.label
+                            isBengaliSpeech = engine.prefs.languagePref != LanguagePref.ENGLISH_ONLY
                             screen = AppScreen.HOME
                         },
                         onSettingsChanged = {
                             emergencyName = engine.primaryEmergencyName()
                             offlineOnly = engine.prefs.offlineOnlyMode
                             listeningLabel = engine.prefs.listeningMode.label
+                            isBengaliSpeech = engine.prefs.languagePref != LanguagePref.ENGLISH_ONLY
                         }
                     )
                 }

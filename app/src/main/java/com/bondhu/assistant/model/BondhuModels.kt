@@ -53,8 +53,8 @@ enum class LanguagePref(
 ) {
     BENGALI_ENGLISH(
         id = "bn_en",
-        label = "English + Banglish (Recommended)",
-        speechLocale = "en-IN",
+        label = "বাংলা + Banglish (Default)",
+        speechLocale = "bn-IN",
         ttsLocale = "bn-IN"
     ),
     BENGALI_ONLY(

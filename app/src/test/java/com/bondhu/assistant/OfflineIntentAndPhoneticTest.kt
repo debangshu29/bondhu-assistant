@@ -1,5 +1,7 @@
 package com.bondhu.assistant
 
+import com.bondhu.assistant.actions.BilingualConfirm
+import com.bondhu.assistant.actions.ConfirmChoice
 import com.bondhu.assistant.actions.ContactsHelper
 import com.bondhu.assistant.actions.OfflineCommand
 import com.bondhu.assistant.actions.OfflineIntentMatcher
@@ -68,5 +70,24 @@ class OfflineIntentAndPhoneticTest {
         assertEquals(OfflineCommand.FillOtp, OfflineIntentMatcher.match("ওটিপি বসাও"))
         assertEquals(OfflineCommand.CallNextFamily, OfflineIntentMatcher.match("call next"))
         assertEquals(OfflineCommand.ReadMessages, OfflineIntentMatcher.match("read my messages"))
+    }
+
+    @Test
+    fun matchesBilingualYesNoConfirmations() {
+        assertEquals(ConfirmChoice.YES, BilingualConfirm.parse("হ্যাঁ"))
+        assertEquals(ConfirmChoice.YES, BilingualConfirm.parse("হাঁ"))
+        assertEquals(ConfirmChoice.YES, BilingualConfirm.parse("হা"))
+        assertEquals(ConfirmChoice.YES, BilingualConfirm.parse("আচ্ছা ঠিক আছে"))
+        assertEquals(ConfirmChoice.YES, BilingualConfirm.parse("জি"))
+        assertEquals(ConfirmChoice.YES, BilingualConfirm.parse("haa"))
+        assertEquals(ConfirmChoice.YES, BilingualConfirm.parse("yes please"))
+        assertEquals(ConfirmChoice.YES, BilingualConfirm.parse("unknown", "yes"))
+
+        assertEquals(ConfirmChoice.NO, BilingualConfirm.parse("না"))
+        assertEquals(ConfirmChoice.NO, BilingualConfirm.parse("না থাক"))
+        assertEquals(ConfirmChoice.NO, BilingualConfirm.parse("বাদ দাও"))
+        assertEquals(ConfirmChoice.NO, BilingualConfirm.parse("thak"))
+        assertEquals(ConfirmChoice.NO, BilingualConfirm.parse("no cancel"))
+        assertEquals(ConfirmChoice.NO, BilingualConfirm.parse("unknown", "no"))
     }
 }

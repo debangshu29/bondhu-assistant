@@ -5,7 +5,10 @@ import android.os.Handler
 import android.os.Looper
 import com.bondhu.assistant.accessibility.BondhuAccessibilityService
 import com.bondhu.assistant.accessibility.PendingGoalType
+import com.bondhu.assistant.actions.BilingualConfirm
+import com.bondhu.assistant.actions.ConfirmChoice
 import com.bondhu.assistant.actions.ContactsHelper
+import com.bondhu.assistant.actions.LocalBnTranslator
 import com.bondhu.assistant.actions.OfflineCommand
 import com.bondhu.assistant.actions.OfflineIntentMatcher
 import com.bondhu.assistant.actions.PhoneActions
@@ -44,6 +47,7 @@ class BondhuEngine(private val appContext: Context) {
     val vaultStore = VaultStore(appContext)
     val logsStore = AppLogsStore(appContext)
     val aiRouter = FreeAiRouter(prefs, vaultStore, logsStore)
+    val bnTranslator = LocalBnTranslator()
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -107,11 +111,12 @@ class BondhuEngine(private val appContext: Context) {
                 if (awaitingConfirm) {
                     _ui.update { it.copy(state = BondhuState.CONFIRMING) }
                     if (prefs.autoListenFollowUp) {
-                        mainHandler.postDelayed({ startTalking(isFollowUp = true) }, 350L)
+                        // 750ms breather prevents Android ERROR_RECOGNIZER_BUSY right after TTS!
+                        mainHandler.postDelayed({ startTalking(isFollowUp = true, preferBengali = true) }, 750L)
                     }
                 } else if (expectFollowUpAfterSpeak && prefs.autoListenFollowUp) {
                     expectFollowUpAfterSpeak = false
-                    mainHandler.postDelayed({ startTalking(isFollowUp = true) }, 450L)
+                    mainHandler.postDelayed({ startTalking(isFollowUp = true) }, 750L)
                 } else {
                     _ui.update { it.copy(state = BondhuState.IDLE) }
                 }
@@ -161,7 +166,7 @@ class BondhuEngine(private val appContext: Context) {
         }
     }
 
-    fun startTalking(isFollowUp: Boolean = false) {
+    fun startTalking(isFollowUp: Boolean = false, preferBengali: Boolean = false) {
         speaker.stop()
         expectFollowUpAfterSpeak = false
         _ui.update {
@@ -172,7 +177,8 @@ class BondhuEngine(private val appContext: Context) {
                 countdownSecondsLeft = 0
             )
         }
-        listener.startListening()
+        val localeOverride = if (preferBengali) "bn-IN" else null
+        listener.startListening(localeOverride)
     }
 
     fun finishListeningNow() = listener.finishNow()
@@ -391,57 +397,73 @@ class BondhuEngine(private val appContext: Context) {
         val trimmed = text.trim()
         if (trimmed.isEmpty()) return
 
-        if (_ui.value.pendingConfirmation != null) {
-            val low = trimmed.lowercase()
-            when {
-                low in setOf("yes", "yeah", "ok", "okay", "হ্যাঁ", "হ্যা", "আচ্ছা", "ঠিক আছে", "করো") ||
-                    low.contains("yes") || low.contains("হ্যাঁ") -> {
-                    confirmPendingYes()
-                    return
-                }
-                low in setOf("no", "nope", "cancel", "না", "থাক", "বাদ দাও", "বন্ধ করো") ||
-                    low.contains("no") || low.contains("না") -> {
-                    confirmPendingNo()
-                    return
-                }
-            }
-        }
+        scope.launch {
+            // Step 1: Translate Bengali -> English LOCALLY on phone (~20ms, 0 API credits!)
+            val localEnglish = bnTranslator.translateBnToEn(trimmed)
 
-        val offlineCmd = OfflineIntentMatcher.match(trimmed)
-        val decision = ContextCoordinator.decide(
-            activeTask = activeContextText,
-            newUtterance = trimmed,
-            isQuickOfflineCommand = offlineCmd != null
-        )
-
-        when (decision) {
-            FollowUpDecision.CANCEL -> {
-                stopAll()
-                speaker.speak("ঠিক আছে, থেমে গেছি।")
-            }
-            FollowUpDecision.PARALLEL_QUICK -> {
-                if (offlineCmd != null) executeOfflineCommand(offlineCmd, trimmed)
-            }
-            FollowUpDecision.MERGE_CONTEXT -> {
-                activeTaskJob?.cancel()
-                val merged = if (activeContextText.isNotBlank()) "$activeContextText. $trimmed" else trimmed
-                activeContextText = merged
-                _ui.update {
-                    it.copy(
-                        state = BondhuState.THINKING,
-                        heardText = trimmed,
-                        activeTaskSummary = merged.take(80)
-                    )
-                }
-                activeTaskJob = scope.launch {
-                    val result = aiRouter.ask(userPrompt = merged, conversationContext = "")
-                    activeContextText = ""
-                    logsStore.logActivity("Asked: ${trimmed.take(55)}", if (result.success) "AI" else "PRIVACY")
-                    _ui.update { it.copy(activeTaskSummary = "") }
-                    if (result.success && tryHandleStructuredAiAction(result.text)) {
+            // Step 2: Bilingual YES/NO confirmation check (works in Bengali, English, AND Banglish!)
+            if (_ui.value.pendingConfirmation != null) {
+                when (BilingualConfirm.parse(trimmed, localEnglish)) {
+                    ConfirmChoice.YES -> {
+                        confirmPendingYes()
                         return@launch
                     }
-                    respond(result.text, openFollowUp = result.text.trim().endsWith("?"))
+                    ConfirmChoice.NO -> {
+                        confirmPendingNo()
+                        return@launch
+                    }
+                    ConfirmChoice.UNKNOWN -> { /* fall through to normal handling */ }
+                }
+            }
+
+            // Step 3: Dual-pass offline intent matching!
+            // Pass A: Original text (preserves exact contact names like "রাহুল" / "মা"!)
+            // Pass B: ML Kit offline English translation (catches ANY natural Bengali phrasing!)
+            val offlineCmd = OfflineIntentMatcher.match(trimmed)
+                ?: localEnglish?.let { OfflineIntentMatcher.match(it) }
+
+            val decision = ContextCoordinator.decide(
+                activeTask = activeContextText,
+                newUtterance = localEnglish ?: trimmed,
+                isQuickOfflineCommand = offlineCmd != null
+            )
+
+            when (decision) {
+                FollowUpDecision.CANCEL -> {
+                    stopAll()
+                    speaker.speak("ঠিক আছে, থেমে গেছি।")
+                }
+                FollowUpDecision.PARALLEL_QUICK -> {
+                    if (offlineCmd != null) {
+                        executeOfflineCommand(offlineCmd, trimmed)
+                    }
+                }
+                FollowUpDecision.MERGE_CONTEXT -> {
+                    activeTaskJob?.cancel()
+                    val promptForAi = if (localEnglish != null && localEnglish.lowercase() != trimmed.lowercase()) {
+                        "$trimmed (English meaning: $localEnglish)"
+                    } else {
+                        trimmed
+                    }
+                    val merged = if (activeContextText.isNotBlank()) "$activeContextText. $promptForAi" else promptForAi
+                    activeContextText = merged
+                    _ui.update {
+                        it.copy(
+                            state = BondhuState.THINKING,
+                            heardText = trimmed,
+                            activeTaskSummary = trimmed.take(80)
+                        )
+                    }
+                    activeTaskJob = scope.launch {
+                        val result = aiRouter.ask(userPrompt = merged, conversationContext = "")
+                        activeContextText = ""
+                        logsStore.logActivity("Asked: ${trimmed.take(55)}", if (result.success) "AI" else "PRIVACY")
+                        _ui.update { it.copy(activeTaskSummary = "") }
+                        if (result.success && tryHandleStructuredAiAction(result.text)) {
+                            return@launch
+                        }
+                        respond(result.text, openFollowUp = result.text.trim().endsWith("?"))
+                    }
                 }
             }
         }
@@ -629,6 +651,7 @@ class BondhuEngine(private val appContext: Context) {
     }
 
     fun shutdown() {
+        bnTranslator.close()
         listener.destroy()
         speaker.shutdown()
     }

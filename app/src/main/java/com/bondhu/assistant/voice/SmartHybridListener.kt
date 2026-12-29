@@ -36,6 +36,8 @@ class SmartHybridListener(
     private var silenceStartMs = 0L
     private var totalListenStartMs = 0L
     private var activeTimeoutMs = 3500L
+    private var busyRetryCount = 0
+    private var activeLocaleOverride: String? = null
 
     private val maxSessionMs = 30000L
 
@@ -66,7 +68,7 @@ class SmartHybridListener(
         }
     }
 
-    fun startListening() {
+    fun startListening(localeOverride: String? = null) {
         mainHandler.post {
             stopInternal(clearBuffer = true)
             if (!SpeechRecognizer.isRecognitionAvailable(context)) {
@@ -78,6 +80,8 @@ class SmartHybridListener(
             currentChunkText = ""
             totalListenStartMs = System.currentTimeMillis()
             silenceStartMs = 0L
+            busyRetryCount = 0
+            activeLocaleOverride = localeOverride
             activeTimeoutMs = prefs.listeningMode.silenceTimeoutMs
             onCountdown(0f, 0)
             launchRecognizer()
@@ -157,6 +161,16 @@ class SmartHybridListener(
                                 mainHandler.postDelayed({ if (isActive) launchRecognizer() }, 200L)
                             }
                         }
+                        SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> {
+                            // Auto-retry quietly after a short breather instead of failing with "Voice service busy"!
+                            if (busyRetryCount < 2) {
+                                busyRetryCount++
+                                mainHandler.postDelayed({ if (isActive) launchRecognizer() }, 650L)
+                            } else {
+                                stopInternal(clearBuffer = true)
+                                onError("মাইক একটু ব্যস্ত — দয়া করে আবার ট্যাপ করুন।")
+                            }
+                        }
                         SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> {
                             stopInternal(clearBuffer = true)
                             onError("Microphone permission is needed so Bondhu can hear you.")
@@ -165,7 +179,7 @@ class SmartHybridListener(
                             if (text.isNotBlank()) finishNow()
                             else {
                                 stopInternal(clearBuffer = true)
-                                onError("Voice service busy. Please tap Bondhu again.")
+                                onError("মাইক শুনতে পারেনি। আবার ট্যাপ করে বলুন।")
                             }
                         }
                     }
@@ -212,13 +226,14 @@ class SmartHybridListener(
             })
             recognizer = sr
 
+            val chosenLocale = activeLocaleOverride ?: prefs.languagePref.speechLocale
             val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                 putExtra(
                     RecognizerIntent.EXTRA_LANGUAGE_MODEL,
                     RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
                 )
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE, prefs.languagePref.speechLocale)
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, prefs.languagePref.speechLocale)
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE, chosenLocale)
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, chosenLocale)
                 putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                 putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
                 putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 2200L)

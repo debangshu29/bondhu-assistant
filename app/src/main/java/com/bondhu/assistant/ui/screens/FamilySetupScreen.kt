@@ -57,6 +57,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -313,6 +314,7 @@ private fun GeneralSettingsTab(
     var downloadedApk by remember { mutableStateOf<File?>(null) }
 
     SectionCard("Language (Bengali / English / Banglish)") {
+        val translatorStatus by engine.bnTranslator.status.collectAsState()
         LanguagePref.entries.forEach { option ->
             FilterChip(
                 selected = lang == option,
@@ -324,6 +326,18 @@ private fun GeneralSettingsTab(
                 label = { Text(option.label) },
                 modifier = Modifier.fillMaxWidth()
             )
+        }
+        Text(
+            text = "Offline BN→EN Translator (ML Kit): $translatorStatus",
+            style = MaterialTheme.typography.labelMedium,
+            color = if (translatorStatus.contains("Ready")) BondhuColors.LeafGreen else BondhuColors.MutedInk
+        )
+        if (!translatorStatus.contains("Ready")) {
+            OutlinedButton(
+                onClick = { engine.bnTranslator.downloadIfNeeded(allowMobileData = true) }
+            ) {
+                Text("Download Offline BN→EN Pack (~30 MB)")
+            }
         }
     }
 
