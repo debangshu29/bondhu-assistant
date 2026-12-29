@@ -64,7 +64,6 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.fragment.app.FragmentActivity
-import com.bondhu.assistant.BuildConfig
 import com.bondhu.assistant.core.BondhuEngine
 import com.bondhu.assistant.model.LanguagePref
 import com.bondhu.assistant.model.ListeningMode
@@ -391,8 +390,10 @@ private fun GeneralSettingsTab(
     }
 
     SectionCard("App Updates (In-App)") {
+        val currentName = remember { BondhuUpdater.installedVersionName(context) }
+        val currentCode = remember { BondhuUpdater.installedVersionCode(context) }
         Text(
-            "Current version: ${BuildConfig.VERSION_NAME} (build ${BuildConfig.VERSION_CODE})",
+            "Current version: $currentName (build $currentCode)",
             style = MaterialTheme.typography.bodyMedium,
             color = BondhuColors.MutedInk
         )
@@ -403,7 +404,7 @@ private fun GeneralSettingsTab(
                 engine.prefs.updateManifestUrl = it
             },
             label = { Text("Update URL (update.json)") },
-            placeholder = { Text("http://192.168.1.5:8765/update.json") },
+            placeholder = { Text("https://raw.githubusercontent.com/debangshu29/bondhu-assistant/updates/update.json") },
             singleLine = true,
             modifier = Modifier.fillMaxWidth()
         )
@@ -415,13 +416,13 @@ private fun GeneralSettingsTab(
                     availableUpdate = null
                     downloadedApk = null
                     scope.launch {
-                        when (val res = BondhuUpdater.checkForUpdate(updateUrl)) {
+                        when (val res = BondhuUpdater.checkForUpdate(context, updateUrl)) {
                             is UpdateCheckResult.Available -> {
                                 availableUpdate = res.info
-                                updateStatus = "New update found: ${res.info.versionName} (build ${res.info.versionCode})"
+                                updateStatus = "Update found: ${res.info.versionName} (build ${res.installedCode} → ${res.info.versionCode})"
                             }
                             is UpdateCheckResult.UpToDate -> {
-                                updateStatus = "You already have the latest version (${res.currentVersion}) ✓"
+                                updateStatus = "You already have the latest version (${res.currentVersion}, build ${res.currentCode}) ✓"
                             }
                             is UpdateCheckResult.Error -> {
                                 updateStatus = res.message

@@ -6,7 +6,6 @@ import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import androidx.core.content.FileProvider
-import com.bondhu.assistant.BuildConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -25,39 +24,55 @@ data class UpdateInfo(
     val apkUrl: String,
     val sha256: String,
     val notes: String
-) {
-    val isNewerThanInstalled: Boolean
-        get() = versionCode > BuildConfig.VERSION_CODE
-}
+)
 
 sealed class UpdateCheckResult {
-    data class Available(val info: UpdateInfo) : UpdateCheckResult()
-    data class UpToDate(val currentVersion: String) : UpdateCheckResult()
+    data class Available(val info: UpdateInfo, val installedCode: Int) : UpdateCheckResult()
+    data class UpToDate(val currentVersion: String, val currentCode: Int) : UpdateCheckResult()
     data class Error(val message: String) : UpdateCheckResult()
 }
 
 /**
  * Simple, safe in-app APK updater.
- * Works with EITHER:
- *  - Your PC's local Wi-Fi server (`serve_update.ps1` -> http://192.168.x.x:8765/update.json)
- *  - Any HTTPS update.json URL (for updating parents' phones outside your home Wi-Fi)
- * Verifies SHA-256 checksum before launching Android's native 1-tap Update installer.
+ * Reads the installed versionCode LIVE from Android PackageManager (never a cached
+ * BuildConfig constant that Kotlin incremental compilation could inline stale).
  */
 object BondhuUpdater {
 
-    suspend fun checkForUpdate(manifestUrl: String): UpdateCheckResult =
+    fun installedVersionCode(context: Context): Int {
+        return try {
+            val pkg = context.packageManager.getPackageInfo(context.packageName, 0)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                pkg.longVersionCode.toInt()
+            } else {
+                @Suppress("DEPRECATION")
+                pkg.versionCode
+            }
+        } catch (_: Exception) {
+            0
+        }
+    }
+
+    fun installedVersionName(context: Context): String {
+        return try {
+            context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "unknown"
+        } catch (_: Exception) {
+            "unknown"
+        }
+    }
+
+    suspend fun checkForUpdate(context: Context, manifestUrl: String): UpdateCheckResult =
         withContext(Dispatchers.IO) {
             val cleanUrl = manifestUrl.trim()
             if (cleanUrl.isBlank()) {
-                return@withContext UpdateCheckResult.Error(
-                    "Paste your update URL first (run serve_update.ps1 on your PC to get it)."
-                )
+                return@withContext UpdateCheckResult.Error("Paste your update URL first.")
             }
             try {
                 val conn = (URL(cleanUrl).openConnection() as HttpURLConnection).apply {
                     requestMethod = "GET"
                     connectTimeout = 8000
                     readTimeout = 10000
+                    setRequestProperty("Cache-Control", "no-cache")
                 }
                 val code = conn.responseCode
                 if (code !in 200..299) {
@@ -76,14 +91,16 @@ object BondhuUpdater {
                     notes = json.optString("notes", "")
                 )
 
-                if (info.isNewerThanInstalled) {
-                    UpdateCheckResult.Available(info)
+                val currentCode = installedVersionCode(context)
+                val currentName = installedVersionName(context)
+                if (info.versionCode > currentCode) {
+                    UpdateCheckResult.Available(info, currentCode)
                 } else {
-                    UpdateCheckResult.UpToDate(BuildConfig.VERSION_NAME)
+                    UpdateCheckResult.UpToDate(currentName, currentCode)
                 }
             } catch (e: Exception) {
                 UpdateCheckResult.Error(
-                    "Could not reach update server. Check Wi-Fi & URL (${e.javaClass.simpleName})."
+                    "Could not reach update server. Check internet & URL (${e.javaClass.simpleName})."
                 )
             }
         }
@@ -101,6 +118,7 @@ object BondhuUpdater {
             val conn = (URL(info.apkUrl).openConnection() as HttpURLConnection).apply {
                 connectTimeout = 10000
                 readTimeout = 30000
+                instanceFollowRedirects = true
             }
             val code = conn.responseCode
             if (code !in 200..299) {
