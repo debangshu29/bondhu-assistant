@@ -12,10 +12,15 @@ sealed class OfflineCommand {
     data object OpenDisplayTextSize : OfflineCommand()
     data object OpenGallery : OfflineCommand()
     data object OpenCamera : OfflineCommand()
+    data object TakePhoto : OfflineCommand()
     data object OpenPhoneApp : OfflineCommand()
     data object OpenSettings : OfflineCommand()
     data class OpenApp(val packageName: String, val friendlyName: String) : OfflineCommand()
     data class PlayYouTube(val query: String) : OfflineCommand()
+    data class TapOrdinalItem(val ordinal: Int, val openYouTubeFirst: Boolean = false) : OfflineCommand()
+    data class ScrollScreen(val direction: String) : OfflineCommand()
+    data object GoBack : OfflineCommand()
+    data object GoHome : OfflineCommand()
     data object CallFamily : OfflineCommand()
     data object CallNextFamily : OfflineCommand()
     data class CallContactByName(val query: String) : OfflineCommand()
@@ -86,6 +91,26 @@ object OfflineIntentMatcher {
             return OfflineCommand.AdjustVolume(AudioManager.ADJUST_UNMUTE)
         }
 
+        // Screen navigation & universal app control (instant offline!)
+        if (hasAny(t, "scroll down", "swipe down", "go down", "নিচে নামাও", "নিচে যাও", "স্ক্রল ডাউন")) {
+            return OfflineCommand.ScrollScreen("down")
+        }
+        if (hasAny(t, "scroll up", "swipe up", "go up", "উপরে ওঠো", "উপরে যাও", "স্ক্রল আপ")) {
+            return OfflineCommand.ScrollScreen("up")
+        }
+        if (hasAny(t, "go back", "press back", "পিছনে যাও", "ব্যাক করো") || t == "back") {
+            return OfflineCommand.GoBack
+        }
+        if (hasAny(t, "go home", "home screen", "হোমে যাও", "হোম স্ক্রিন")) {
+            return OfflineCommand.GoHome
+        }
+
+        // Ordinal card/video/chat selection ("play the third video from the top", "open the last video", "open a video")
+        parseOrdinalVideoOrItem(t)?.let { ord ->
+            val wantsYouTube = hasAny(t, "youtube")
+            return OfflineCommand.TapOrdinalItem(ordinal = ord, openYouTubeFirst = wantsYouTube)
+        }
+
         // YouTube search & play (MUST come BEFORE generic "open youtube"!)
         Regex("""(?i)(?:open\s+youtube\s+(?:and\s+)?)?(?:play|search|find)\s+(?:a\s+song\s+(?:of|by)\s+|song\s+|video\s+)?(.+?)\s+(?:on|in)\s+youtube""").find(raw)?.let { m ->
             val q = m.groupValues[1].trim()
@@ -125,8 +150,11 @@ object OfflineIntentMatcher {
         if (hasAny(t, "text size", "font size", "bigger text", "brightness", "লেখা বড়", "টেক্সট বড়", "আলো বাড়াও", "ব্রাইটনেস", "display")) {
             return OfflineCommand.OpenDisplayTextSize
         }
-        // Camera MUST be checked BEFORE Gallery ("open camera and take photos" contains "photos"!)
-        if (hasAny(t, "camera", "take photo", "take a photo", "take photos", "selfie", "ছবি তুলব", "ছবি তোলো")) {
+        // Camera: distinguish "take/click a photo" (snaps shutter!) vs "open camera" (just opens!)
+        if (hasAny(t, "take a photo", "take photo", "take photos", "click a photo", "click photo", "click picture", "capture photo", "take selfie", "snap photo", "ছবি তোলো", "ছবি তুলব")) {
+            return OfflineCommand.TakePhoto
+        }
+        if (hasAny(t, "camera")) {
             return OfflineCommand.OpenCamera
         }
         if (hasAny(t, "open photo", "open photos", "open gallery", "show photo", "photos", "gallery", "picture", "ছবি দেখাও", "গ্যালারি")) {
@@ -269,6 +297,36 @@ object OfflineIntentMatcher {
                 .take(48)
         }
         return OfflineCommand.QuickAddReminder(title, hour, minute)
+    }
+
+    private fun parseOrdinalVideoOrItem(t: String): Int? {
+        // Generic "open a video" / "play a video" / "open any video" / "open youtube and play a video"
+        if (Regex("""(?i)^(?:open\s+youtube\s+(?:and\s+)?)?(?:open|play|watch|click|tap)\s+(?:a|any|the\s+first|1st|first)\s+video(?:\s+from\s+the\s+top)?$""").matches(t) ||
+            Regex("""(?i)^(?:open|play|watch|click|tap)\s+(?:the\s+)?(?:first|1st)\s+(?:one|item|chat|result|post|song)$""").matches(t)
+        ) {
+            return 1
+        }
+        val mLast = Regex("""(?i)^(?:open\s+youtube\s+(?:and\s+)?)?(?:open|play|watch|click|tap)\s+(?:the\s+)?last\s+(?:video|one|item|chat|result|post|song)(?:\s+from\s+the\s+top)?$""").matches(t)
+        if (mLast) return -1
+
+        val ordWords = mapOf(
+            "first" to 1, "1st" to 1, "one" to 1,
+            "second" to 2, "2nd" to 2, "two" to 2,
+            "third" to 3, "3rd" to 3, "three" to 3,
+            "fourth" to 4, "4th" to 4, "four" to 4,
+            "fifth" to 5, "5th" to 5, "five" to 5,
+            "sixth" to 6, "6th" to 6, "six" to 6,
+            "seventh" to 7, "7th" to 7, "seven" to 7,
+            "eighth" to 8, "8th" to 8, "eight" to 8,
+            "ninth" to 9, "9th" to 9, "nine" to 9,
+            "tenth" to 10, "10th" to 10, "ten" to 10
+        )
+        val mOrd = Regex("""(?i)(?:open|play|watch|click|tap)\s+(?:the\s+)?(\d+(?:st|nd|rd|th)?|first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth)\s+(?:video|one|item|chat|result|post|song)(?:\s+from\s+the\s+top)?""").find(t)
+        if (mOrd != null) {
+            val token = mOrd.groupValues[1].lowercase(Locale.ROOT)
+            return ordWords[token] ?: token.filter { it.isDigit() }.toIntOrNull()
+        }
+        return null
     }
 
     private fun hasAny(text: String, vararg phrases: String): Boolean =

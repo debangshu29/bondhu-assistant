@@ -338,6 +338,24 @@ class BondhuEngine(private val appContext: Context) {
                 MessageInbox.clearOtp()
                 respond("OTP বসিয়ে Submit করার চেষ্টা করছি। ব্যাংক পেজ লক থাকলে দয়া করে নিজে লিখুন।")
             }
+            action.startsWith("SCREEN_TAP:") -> {
+                val idx = action.removePrefix("SCREEN_TAP:").toIntOrNull() ?: return
+                val svc = BondhuAccessibilityService.instance
+                if (svc == null) {
+                    respond("Auto-Tap Helper চালু নেই।")
+                    return
+                }
+                val (ok, label) = svc.tapElementByIndex(idx)
+                logsStore.logActivity("Confirmed tap on \"${label.take(40)}\"", "SCREEN")
+                respond(if (ok) "ঠিক আছে, '${label.take(35)}'-এ ট্যাপ করেছি।" else "ট্যাপ করতে পারিনি।")
+            }
+            action.startsWith("SCREEN_WA_CALL:") -> {
+                val isVideo = action.removePrefix("SCREEN_WA_CALL:") == "video"
+                val svc = BondhuAccessibilityService.instance
+                val ok = svc?.clickWhatsAppCallOnCurrentScreen(isVideo) == true
+                logsStore.logActivity("WhatsApp ${if (isVideo) "video" else "voice"} call (current chat)", "WHATSAPP")
+                respond(if (ok) "WhatsApp ${if (isVideo) "video" else "voice"} call শুরু করছি।" else "কল বাটনটি খুঁজে পাইনি।")
+            }
             else -> respond("Done!")
         }
     }
@@ -530,10 +548,20 @@ class BondhuEngine(private val appContext: Context) {
                         )
                     }
                     activeTaskJob = scope.launch {
-                        val result = aiRouter.ask(userPrompt = merged, conversationContext = "")
+                        // Capture compact live screen map of the CURRENT open app (hard-blocked on banks/UPI/passwords!)
+                        val snap = BondhuAccessibilityService.instance?.captureScreenMap()
+                        val screenContext = if (snap != null && !snap.isBlocked && snap.elements.isNotEmpty()) {
+                            snap.compactText.take(2600)
+                        } else {
+                            ""
+                        }
+                        val result = aiRouter.ask(userPrompt = merged, conversationContext = screenContext)
                         activeContextText = ""
                         logsStore.logActivity("Asked: ${trimmed.take(55)}", if (result.success) "AI" else "PRIVACY")
                         _ui.update { it.copy(activeTaskSummary = "") }
+                        if (result.success && tryHandleScreenCommand(result.text)) {
+                            return@launch
+                        }
                         if (result.success && tryHandleStructuredAiAction(result.text)) {
                             return@launch
                         }
@@ -567,6 +595,55 @@ class BondhuEngine(private val appContext: Context) {
             OfflineCommand.OpenCamera -> {
                 logsStore.logActivity("Opened Camera", "OFFLINE")
                 respond(PhoneActions.openCamera(appContext))
+            }
+            OfflineCommand.TakePhoto -> {
+                logsStore.logActivity("Take photo command", "SCREEN")
+                respond(PhoneActions.takePhoto(appContext))
+            }
+            is OfflineCommand.ScrollScreen -> {
+                val svc = BondhuAccessibilityService.instance
+                if (svc == null) {
+                    respond("স্ক্রল করতে Family Setup → Auto-Tap Helper চালু করুন।")
+                } else {
+                    val ok = svc.scrollCurrentScreen(cmd.direction)
+                    logsStore.logActivity("Scrolled ${cmd.direction}", "SCREEN")
+                    respond(if (ok) "${if (cmd.direction == "up") "উপরে" else "নিচে"} স্ক্রল করেছি।" else "এই স্ক্রিনে স্ক্রল করা যাচ্ছে না।")
+                }
+            }
+            OfflineCommand.GoBack -> {
+                val svc = BondhuAccessibilityService.instance
+                if (svc == null) respond("Auto-Tap Helper চালু নেই।") else {
+                    svc.goBack()
+                    logsStore.logActivity("Pressed Back", "SCREEN")
+                    respond("পিছনে গেছি।")
+                }
+            }
+            OfflineCommand.GoHome -> {
+                val svc = BondhuAccessibilityService.instance
+                if (svc == null) respond("Auto-Tap Helper চালু নেই।") else {
+                    svc.goHome()
+                    logsStore.logActivity("Went Home", "SCREEN")
+                    respond("Home screen-এ এসেছি।")
+                }
+            }
+            is OfflineCommand.TapOrdinalItem -> {
+                val svc = BondhuAccessibilityService.instance
+                val labelWord = if (cmd.ordinal == -1) "last" else "#${cmd.ordinal}"
+                if (cmd.openYouTubeFirst || (svc != null && svc.getActiveAppPackage() != "com.google.android.youtube" && rawText.lowercase().contains("video") && svc.getActiveAppPackage().contains("bondhu"))) {
+                    if (BondhuAccessibilityService.isEnabled(appContext)) {
+                        BondhuAccessibilityService.armGoal(PendingGoalType.YT_PLAY_ORDINAL, cmd.ordinal.toString(), timeoutMs = 18_000L, delayMs = 1_600L)
+                        PhoneActions.openAppByPackage(appContext, "com.google.android.youtube", "YouTube")
+                        respond("YouTube খুলে $labelWord ভিডিও চালাচ্ছি।")
+                    } else {
+                        respond(PhoneActions.openAppByPackage(appContext, "com.google.android.youtube", "YouTube") + " নিজে ট্যাপ করতে Auto-Tap Helper চালু করুন।")
+                    }
+                } else if (svc == null) {
+                    respond("স্ক্রিনে ট্যাপ করতে Family Setup → Auto-Tap Helper চালু করুন।")
+                } else {
+                    val (ok, label) = svc.tapOrdinalItemOnCurrentScreen(cmd.ordinal)
+                    logsStore.logActivity("Tapped $labelWord item: ${label.take(40)}", "SCREEN")
+                    respond(if (ok) "$labelWord টি খুলে দিয়েছি: ${label.take(40)}" else "এই স্ক্রিনে $labelWord নম্বর আইটেমটি খুঁজে পাইনি।")
+                }
             }
             OfflineCommand.OpenPhoneApp -> {
                 logsStore.logActivity("Opened Phone app", "OFFLINE")
@@ -656,6 +733,106 @@ class BondhuEngine(private val appContext: Context) {
                 logsStore.logActivity("Quick answer: ${rawText.take(40)}", "OFFLINE")
                 respond(cmd.text)
             }
+        }
+    }
+
+    /**
+     * Universal on-screen command executor for ANY non-blocked Android app!
+     * Stops and asks Yes/No confirmation before tapping risky payment/order/delete/submit buttons!
+     */
+    private fun tryHandleScreenCommand(aiText: String): Boolean {
+        val line = aiText.lines().firstOrNull { it.trim().startsWith("SCREEN:") }?.trim() ?: return false
+        val body = line.removePrefix("SCREEN:")
+        val parts = body.split("|")
+        val svc = BondhuAccessibilityService.instance
+        val riskyWords = listOf("pay", "buy", "order", "purchase", "checkout", "transfer", "delete", "remove", "uninstall", "send money", "confirm", "submit")
+
+        return when (parts.getOrNull(0)?.uppercase()) {
+            "ASK" -> {
+                val question = parts.drop(1).joinToString("|").trim().ifBlank { "কোনটা ট্যাপ করব?" }
+                respond(question, openFollowUp = true)
+                true
+            }
+            "SCROLL" -> {
+                val dir = parts.getOrNull(1)?.trim()?.lowercase().orEmpty().ifBlank { "down" }
+                if (svc == null) {
+                    respond("Auto-Tap Helper চালু নেই।")
+                } else {
+                    val ok = svc.scrollCurrentScreen(dir)
+                    logsStore.logActivity("Scrolled $dir (AI)", "SCREEN")
+                    respond(if (ok) "স্ক্রল করেছি।" else "এই স্ক্রিনে স্ক্রল করা যাচ্ছে না।")
+                }
+                true
+            }
+            "BACK" -> {
+                if (svc != null) svc.goBack()
+                respond("পিছনে গেছি।")
+                true
+            }
+            "HOME" -> {
+                if (svc != null) svc.goHome()
+                respond("Home screen-এ এসেছি।")
+                true
+            }
+            "SHUTTER" -> {
+                respond(PhoneActions.takePhoto(appContext))
+                true
+            }
+            "ORDINAL" -> {
+                val token = parts.getOrNull(1)?.trim()?.lowercase().orEmpty()
+                val ord = if (token == "last") -1 else token.toIntOrNull() ?: 1
+                if (svc == null) {
+                    respond("Auto-Tap Helper চালু নেই।")
+                } else {
+                    val (ok, label) = svc.tapOrdinalItemOnCurrentScreen(ord)
+                    logsStore.logActivity("AI tapped ordinal $token: ${label.take(40)}", "SCREEN")
+                    respond(if (ok) "খুলে দিয়েছি: ${label.take(40)}" else "আইটেমটি খুঁজে পাইনি।")
+                }
+                true
+            }
+            "WA_CALL" -> {
+                val kind = if (parts.getOrNull(1)?.trim()?.equals("voice", ignoreCase = true) == true) "voice" else "video"
+                askConfirm(
+                    prompt = "এই WhatsApp চ্যাটে $kind call করব? Yes বা No বলুন।",
+                    action = "SCREEN_WA_CALL:$kind",
+                    label = "WhatsApp $kind call"
+                )
+                true
+            }
+            "TYPE" -> {
+                val idx = parts.getOrNull(1)?.trim()?.toIntOrNull() ?: return false
+                val text = parts.drop(2).joinToString("|").trim()
+                if (svc == null || text.isBlank()) {
+                    respond("Auto-Tap Helper চালু নেই।")
+                } else {
+                    val ok = svc.typeIntoElement(idx, text)
+                    logsStore.logActivity("Typed into #$idx", "SCREEN")
+                    respond(if (ok) "লিখে দিয়েছি: \"$text\"" else "বক্সে লিখতে পারিনি।")
+                }
+                true
+            }
+            "TAP" -> {
+                val idx = parts.getOrNull(1)?.trim()?.toIntOrNull() ?: return false
+                if (svc == null) {
+                    respond("Auto-Tap Helper চালু নেই।")
+                    return true
+                }
+                val el = svc.getElementByIndex(idx)
+                val label = el?.label.orEmpty()
+                if (riskyWords.any { label.lowercase().contains(it) }) {
+                    askConfirm(
+                        prompt = "'${label.take(40)}' বাটনে ট্যাপ করব? Yes বা No বলুন।",
+                        action = "SCREEN_TAP:$idx",
+                        label = "Tap ${label.take(20)}"
+                    )
+                } else {
+                    val (ok, tappedLabel) = svc.tapElementByIndex(idx)
+                    logsStore.logActivity("AI tapped #$idx: ${tappedLabel.take(40)}", "SCREEN")
+                    respond(if (ok) "ট্যাপ করেছি: ${tappedLabel.take(35)}" else "ট্যাপ করতে পারিনি।")
+                }
+                true
+            }
+            else -> false
         }
     }
 

@@ -86,7 +86,7 @@ class FreeAiRouter(
 
             val systemPrompt = buildSystemPrompt(prefs.languagePref)
             val combinedUser = if (conversationContext.isNotBlank()) {
-                "Previous context: $conversationContext\nLatest message: ${sanitized.sanitizedText}"
+                "$conversationContext\nUser voice command: ${sanitized.sanitizedText}"
             } else {
                 sanitized.sanitizedText
             }
@@ -345,21 +345,39 @@ class FreeAiRouter(
             The user's message comes directly from Whisper speech-to-text in an Indian/Bengali accent.
             Words may be phonetically misheard, merged, or split (in Bengali, Banglish, or English).
             ALWAYS mentally reconstruct what the speaker ACTUALLY meant from sound & context BEFORE deciding:
-            - If the intended meaning is ANY phone action below, reply with ONLY ONE single exact line starting with ACTION: (nothing else, no explanation!):
-              * Call someone by name: ACTION:CALL|<contact name as heard>
-              * Call emergency family: ACTION:CALL_FAMILY
-              * Call next emergency contact: ACTION:CALL_NEXT
-              * WhatsApp message: ACTION:WA_SEND|<contact name>|<message text>
-              * WhatsApp voice/video call: ACTION:WA_CALL|<contact name>|voice   (or video)
-              * Play music/video on YouTube: ACTION:YT_PLAY|<song or query>
-              * Open an app (phone, whatsapp, youtube, camera, gallery, wifi, settings, display, maps, calculator): ACTION:OPEN_APP|<app name>
-              * Adjust volume: ACTION:VOLUME|up   (or down, mute, unmute)
-              * Read incoming messages aloud: ACTION:READ_MESSAGES
-              * Fill/enter OTP: ACTION:FILL_OTP
-              * Show reminders: ACTION:LIST_REMINDERS
-              * Open learning/how-to guide: ACTION:OPEN_LEARNING
-              * Stop/cancel: ACTION:STOP
-            Examples of sound-based intent repair:
+            CRITICAL — UNIVERSAL ON-SCREEN APP CONTROL (works in ANY app!):
+            If a CURRENT_APP screen map is provided below, you can directly operate THAT open app instead of re-opening it!
+            Reply with ONLY ONE single exact line starting with SCREEN: or ACTION: (nothing else!):
+            On-screen commands (use whenever the user refers to the currently open app!):
+            - Tap element [N] on screen: SCREEN:TAP|<N>
+            - Type text into input box [N]: SCREEN:TYPE|<N>|<text>
+            - Scroll current screen: SCREEN:SCROLL|down   (or up, left, right)
+            - Go back / Home: SCREEN:BACK   /   SCREEN:HOME
+            - Tap Nth (1,2,3...) or last visible card/video/chat: SCREEN:ORDINAL|<number or last>
+            - Snap photo on camera: SCREEN:SHUTTER
+            - Voice/video call person in currently open WhatsApp chat: SCREEN:WA_CALL|video   (or voice)
+            - If unsure which item the user means on screen: SCREEN:ASK|<short calm question in Bengali/English>
+            App-launch / phone commands (use when the requested app isn't open yet):
+            - Call someone by name: ACTION:CALL|<contact name as heard>
+            - Call emergency family: ACTION:CALL_FAMILY
+            - Call next emergency contact: ACTION:CALL_NEXT
+            - WhatsApp message: ACTION:WA_SEND|<contact name>|<message text>
+            - WhatsApp voice/video call: ACTION:WA_CALL|<contact name>|voice   (or video)
+            - Play music/video on YouTube: ACTION:YT_PLAY|<song or query>
+            - Open an app (phone, whatsapp, youtube, camera, gallery, wifi, settings, display, maps, calculator): ACTION:OPEN_APP|<app name>
+            - Adjust volume: ACTION:VOLUME|up   (or down, mute, unmute)
+            - Read incoming messages aloud: ACTION:READ_MESSAGES
+            - Fill/enter OTP: ACTION:FILL_OTP
+            - Show reminders: ACTION:LIST_REMINDERS
+            - Open learning/how-to guide: ACTION:OPEN_LEARNING
+            - Stop/cancel: ACTION:STOP
+            Examples:
+            - On YouTube, user says "play third video from the top" -> SCREEN:ORDINAL|3
+            - On YouTube, user says "open last video" -> SCREEN:ORDINAL|last
+            - On Camera, user says "take a photo" -> SCREEN:SHUTTER
+            - On WhatsApp chat list, user says "open Rahul chat" -> SCREEN:TAP|<Rahul's element number>
+            - On WhatsApp open chat, user says "video call" -> SCREEN:WA_CALL|video
+            - On any app, user says "scroll down" -> SCREEN:SCROLL|down
             - "kolna" / "kal ma" / "cull mom" -> ACTION:CALL|ma
             - "kholo utube" / "open yutub" -> ACTION:OPEN_APP|youtube
             - "plai bgmi" / "chalao karan aujla" -> ACTION:YT_PLAY|bgmi  /  ACTION:YT_PLAY|karan aujla

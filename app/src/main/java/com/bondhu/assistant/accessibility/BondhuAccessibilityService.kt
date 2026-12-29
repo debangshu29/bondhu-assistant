@@ -1,8 +1,10 @@
 package com.bondhu.assistant.accessibility
 
 import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.GestureDescription
 import android.content.ComponentName
 import android.content.Context
+import android.graphics.Path
 import android.graphics.Rect
 import android.os.Bundle
 import android.provider.Settings
@@ -15,6 +17,8 @@ enum class PendingGoalType {
     WA_VOICE_CALL,
     WA_VIDEO_CALL,
     YT_PLAY_FIRST,
+    YT_PLAY_ORDINAL,
+    CAMERA_TAKE_PHOTO,
     FILL_AND_SUBMIT_OTP
 }
 
@@ -25,18 +29,48 @@ data class PendingAccessibilityGoal(
     val expiresAtMs: Long
 )
 
+data class ScreenElement(
+    val index: Int,
+    val role: String,
+    val label: String,
+    val bounds: Rect,
+    val isEditable: Boolean,
+    val isScrollable: Boolean,
+    val nodeRef: AccessibilityNodeInfo?
+)
+
+data class ScreenSnapshot(
+    val packageName: String,
+    val isBlocked: Boolean,
+    val elements: List<ScreenElement>,
+    val compactText: String
+)
+
 /**
- * Optional, strictly safety-gated helper service.
- * - Hard-blocked on password managers and untrusted screens unless explicitly armed after YES.
- * - WhatsApp mode: types message into chat box if needed, then taps Send / Voice / Video Call.
- * - OTP mode: fills confirmed fresh OTP ONLY after user explicitly says YES to fill & submit.
- * - Auto-expires after 15 seconds so it never taps unexpectedly.
+ * Universal, privacy-gated On-Screen App Pilot for ALL Android apps (excluding banking/UPI/password apps!).
+ * - Reads a compact numbered map of visible interactive elements on ANY app screen
+ * - Executes real taps (`ACTION_CLICK` with `dispatchGesture` finger-tap fallback!), typing, scrolling,
+ *   Back, Home, ordinal card taps ("1st", "3rd", "last"), Camera shutter, and WhatsApp chat/call actions
+ * - Auto-expires queued goals after 15-20s so it never taps unexpectedly
  */
 class BondhuAccessibilityService : AccessibilityService() {
 
     private var lastActionMs = 0L
+    private var lastCapturedElements: List<ScreenElement> = emptyList()
+    private var lastCapturedPackage: String = ""
+
+    override fun onServiceConnected() {
+        super.onServiceConnected()
+        instance = this
+    }
+
+    override fun onDestroy() {
+        if (instance === this) instance = null
+        super.onDestroy()
+    }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        instance = this
         val goal = activeGoal ?: return
         val now = System.currentTimeMillis()
         if (now > goal.expiresAtMs) {
@@ -47,7 +81,7 @@ class BondhuAccessibilityService : AccessibilityService() {
         if (now - lastActionMs < 450L) return
 
         val pkg = event?.packageName?.toString() ?: return
-        val root = rootInActiveWindow ?: return
+        val root = getTargetAppRoot() ?: rootInActiveWindow ?: return
 
         when (goal.type) {
             PendingGoalType.WA_SEND_MESSAGE -> {
@@ -56,7 +90,6 @@ class BondhuAccessibilityService : AccessibilityService() {
                     activeGoal = null
                     return
                 }
-                // If chat message box exists and is empty, fill it first
                 if (goal.payload.isNotBlank()) {
                     val entryNodes = root.findAccessibilityNodeInfosByViewId("$pkg:id/entry")
                     val entry = entryNodes?.firstOrNull()
@@ -102,13 +135,30 @@ class BondhuAccessibilityService : AccessibilityService() {
 
             PendingGoalType.YT_PLAY_FIRST -> {
                 if (pkg != "com.google.android.youtube") return
-                // If YouTube already opened the watch player (e.g. via MEDIA_PLAY_FROM_SEARCH), stop cleanly!
                 if (isYouTubeVideoPlayingScreen(root)) {
                     activeGoal = null
                     return
                 }
-                // Click the first real video result item inside YouTube search results
-                val clicked = clickFirstYouTubeVideo(root, goal.payload)
+                val clicked = clickOrdinalContentCard(root, ordinal = 1, query = goal.payload)
+                if (clicked) {
+                    activeGoal = null
+                    lastActionMs = now
+                }
+            }
+
+            PendingGoalType.YT_PLAY_ORDINAL -> {
+                if (pkg != "com.google.android.youtube") return
+                val ord = goal.payload.toIntOrNull() ?: 1
+                val clicked = clickOrdinalContentCard(root, ordinal = ord, query = "")
+                if (clicked) {
+                    activeGoal = null
+                    lastActionMs = now
+                }
+            }
+
+            PendingGoalType.CAMERA_TAKE_PHOTO -> {
+                if (!isCameraPackage(pkg)) return
+                val clicked = clickCameraShutterInternal(root, pkg)
                 if (clicked) {
                     activeGoal = null
                     lastActionMs = now
@@ -116,7 +166,6 @@ class BondhuAccessibilityService : AccessibilityService() {
             }
 
             PendingGoalType.FILL_AND_SUBMIT_OTP -> {
-                // Only run after explicit user YES confirmation; tries first editable OTP field + Submit/Verify
                 val otp = goal.payload
                 if (otp.isBlank()) {
                     activeGoal = null
@@ -134,6 +183,309 @@ class BondhuAccessibilityService : AccessibilityService() {
 
     override fun onInterrupt() {
         activeGoal = null
+    }
+
+    // =========================================================================
+    // UNIVERSAL SCREEN READING & DIRECT CONTROL (works on ANY non-blocked app!)
+    // =========================================================================
+
+    private fun getTargetAppRoot(): AccessibilityNodeInfo? {
+        try {
+            val allWindows = windows
+            if (!allWindows.isNullOrEmpty()) {
+                for (w in allWindows) {
+                    val r = w.root ?: continue
+                    val pkg = r.packageName?.toString().orEmpty()
+                    if (pkg.isBlank() || pkg == packageName || pkg == "com.android.systemui") continue
+                    if (w.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION) {
+                        return r
+                    }
+                }
+            }
+        } catch (_: Exception) {
+        }
+        val active = rootInActiveWindow ?: return null
+        val pkg = active.packageName?.toString().orEmpty()
+        return if (pkg == packageName) null else active
+    }
+
+    fun getActiveAppPackage(): String {
+        return getTargetAppRoot()?.packageName?.toString().orEmpty()
+    }
+
+    fun captureScreenMap(): ScreenSnapshot? {
+        val root = getTargetAppRoot() ?: return null
+        val pkg = root.packageName?.toString().orEmpty()
+        if (pkg.isBlank()) return null
+        if (PrivacyGatekeeper.isBlockedPackage(pkg)) {
+            lastCapturedElements = emptyList()
+            lastCapturedPackage = pkg
+            return ScreenSnapshot(pkg, isBlocked = true, emptyList(), "")
+        }
+
+        val dm = resources.displayMetrics
+        val screenH = dm.heightPixels.coerceAtLeast(1)
+        val collected = mutableListOf<ScreenElement>()
+        val rect = Rect()
+        val seenKeys = mutableSetOf<String>()
+
+        val q = ArrayDeque<AccessibilityNodeInfo>()
+        q.add(root)
+        var visited = 0
+        while (q.isNotEmpty() && visited < 420 && collected.size < 45) {
+            val n = q.removeFirst()
+            visited++
+            val interactive = n.isClickable || n.isEditable || n.isScrollable
+            if (interactive && n.isVisibleToUser) {
+                n.getBoundsInScreen(rect)
+                if (rect.width() >= dpPx(24) && rect.height() >= dpPx(24)) {
+                    val label = collectSubtreeLabel(n).take(90)
+                    val isUseful = label.isNotBlank() || n.isEditable ||
+                        (n.isClickable && rect.width() >= dpPx(120) && rect.height() >= dpPx(80))
+                    if (isUseful) {
+                        val dedupe = "${rect.left / 20}:${rect.top / 20}:${label.take(24)}"
+                        if (seenKeys.add(dedupe)) {
+                            val role = when {
+                                n.isEditable -> "input"
+                                n.isScrollable && !n.isClickable -> "scroll"
+                                rect.height() >= dpPx(110) && rect.width() >= dpPx(200) -> "card"
+                                else -> "btn"
+                            }
+                            collected.add(
+                                ScreenElement(
+                                    index = 0,
+                                    role = role,
+                                    label = label.ifBlank { "(button)" },
+                                    bounds = Rect(rect),
+                                    isEditable = n.isEditable,
+                                    isScrollable = n.isScrollable,
+                                    nodeRef = n
+                                )
+                            )
+                        }
+                    }
+                }
+            }
+            for (i in 0 until n.childCount) n.getChild(i)?.let { q.add(it) }
+        }
+
+        val sorted = collected
+            .sortedWith(compareBy({ it.bounds.top / 40 }, { it.bounds.left }))
+            .mapIndexed { idx, e -> e.copy(index = idx + 1) }
+
+        lastCapturedElements = sorted
+        lastCapturedPackage = pkg
+
+        val lines = buildString {
+            append("CURRENT_APP: $pkg\n")
+            sorted.forEach { el ->
+                val yPct = ((el.bounds.centerY().toFloat() / screenH) * 100).toInt().coerceIn(0, 100)
+                append("[${el.index}] ${el.role} \"${el.label}\" (y=${yPct}%)\n")
+            }
+        }
+        return ScreenSnapshot(pkg, isBlocked = false, sorted, lines.trim())
+    }
+
+    fun getElementByIndex(index: Int): ScreenElement? =
+        lastCapturedElements.firstOrNull { it.index == index }
+
+    fun tapElementByIndex(index: Int): Pair<Boolean, String> {
+        val el = getElementByIndex(index) ?: return false to "Could not find item #$index on screen."
+        val ok = tapNodeOrGesture(el.nodeRef, el.bounds)
+        return ok to el.label
+    }
+
+    fun typeIntoElement(index: Int, text: String): Boolean {
+        val el = getElementByIndex(index) ?: return false
+        val node = el.nodeRef ?: return false
+        val args = Bundle().apply {
+            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
+        }
+        node.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+        return node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+    }
+
+    fun tapLabelOnCurrentScreen(query: String): Pair<Boolean, String> {
+        val root = getTargetAppRoot() ?: return false to "No app open"
+        if (PrivacyGatekeeper.isBlockedPackage(root.packageName?.toString())) {
+            return false to "Blocked for privacy"
+        }
+        val clean = query.trim().lowercase()
+        if (clean.isBlank()) return false to ""
+
+        val q = ArrayDeque<AccessibilityNodeInfo>()
+        q.add(root)
+        val candidates = mutableListOf<Pair<AccessibilityNodeInfo, String>>()
+        while (q.isNotEmpty()) {
+            val n = q.removeFirst()
+            if (n.isClickable && n.isVisibleToUser) {
+                val label = collectSubtreeLabel(n)
+                val low = label.lowercase()
+                if (low.contains(clean)) {
+                    candidates.add(n to label)
+                }
+            }
+            for (i in 0 until n.childCount) n.getChild(i)?.let { q.add(it) }
+        }
+        val best = candidates.minByOrNull { (_, lbl) -> lbl.length } ?: return false to ""
+        val r = Rect()
+        best.first.getBoundsInScreen(r)
+        return tapNodeOrGesture(best.first, r) to best.second
+    }
+
+    fun scrollCurrentScreen(direction: String): Boolean {
+        val root = getTargetAppRoot() ?: return false
+        val dir = direction.lowercase()
+        val action = when (dir) {
+            "up", "top", "prev", "previous" -> AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
+            else -> AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
+        }
+        // Try real Accessibility scroll first
+        val q = ArrayDeque<AccessibilityNodeInfo>()
+        q.add(root)
+        while (q.isNotEmpty()) {
+            val n = q.removeFirst()
+            if (n.isScrollable && n.isVisibleToUser && n.performAction(action)) {
+                return true
+            }
+            for (i in 0 until n.childCount) n.getChild(i)?.let { q.add(it) }
+        }
+        // Fallback: smooth real swipe gesture (works on custom feeds, WebViews, YouTube, etc.!)
+        val dm = resources.displayMetrics
+        val cx = dm.widthPixels / 2f
+        val topY = dm.heightPixels * 0.28f
+        val botY = dm.heightPixels * 0.74f
+        val path = Path()
+        when (dir) {
+            "up", "top" -> {
+                path.moveTo(cx, topY)
+                path.lineTo(cx, botY)
+            }
+            "left" -> {
+                path.moveTo(dm.widthPixels * 0.2f, dm.heightPixels / 2f)
+                path.lineTo(dm.widthPixels * 0.8f, dm.heightPixels / 2f)
+            }
+            "right" -> {
+                path.moveTo(dm.widthPixels * 0.8f, dm.heightPixels / 2f)
+                path.lineTo(dm.widthPixels * 0.2f, dm.heightPixels / 2f)
+            }
+            else -> {
+                path.moveTo(cx, botY)
+                path.lineTo(cx, topY)
+            }
+        }
+        return dispatchSimpleGesture(path, 320L)
+    }
+
+    fun goBack(): Boolean = performGlobalAction(GLOBAL_ACTION_BACK)
+    fun goHome(): Boolean = performGlobalAction(GLOBAL_ACTION_HOME)
+
+    /** Taps the Nth (1-based) or LAST (`ordinal == -1`) visible content card on ANY app screen! */
+    fun tapOrdinalItemOnCurrentScreen(ordinal: Int): Pair<Boolean, String> {
+        val root = getTargetAppRoot() ?: return false to ""
+        if (PrivacyGatekeeper.isBlockedPackage(root.packageName?.toString())) return false to "BLOCKED"
+        val cards = findContentCards(root, query = "")
+        if (cards.isEmpty()) return false to ""
+        val target = if (ordinal == -1) cards.last() else cards.getOrNull((ordinal - 1).coerceAtLeast(0)) ?: return false to ""
+        val r = Rect()
+        target.first.getBoundsInScreen(r)
+        val ok = tapNodeOrGesture(target.first, r)
+        return ok to target.second.take(60)
+    }
+
+    fun clickShutterOnCurrentCamera(): Boolean {
+        val root = getTargetAppRoot() ?: return false
+        val pkg = root.packageName?.toString().orEmpty()
+        return clickCameraShutterInternal(root, pkg)
+    }
+
+    fun clickWhatsAppCallOnCurrentScreen(isVideo: Boolean): Boolean {
+        val root = getTargetAppRoot() ?: return false
+        val pkg = root.packageName?.toString().orEmpty()
+        if (pkg != "com.whatsapp" && pkg != "com.whatsapp.w4b") return false
+        return if (isVideo) {
+            clickById(root, "$pkg:id/menuitem_video_call") || clickByDesc(root, listOf("Video call"))
+        } else {
+            clickById(root, "$pkg:id/menuitem_call") || clickByDesc(root, listOf("Voice call", "Audio call"))
+        }
+    }
+
+    private fun tapNodeOrGesture(node: AccessibilityNodeInfo?, bounds: Rect): Boolean {
+        if (node != null && node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
+        // Try clickable parent
+        var p = node?.parent
+        var hops = 0
+        while (p != null && hops < 3) {
+            if (p.isClickable && p.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
+            p = p.parent
+            hops++
+        }
+        // Gesture tap fallback at exact center of the element (works on custom Camera shutters & feeds!)
+        if (!bounds.isEmpty) {
+            val path = Path().apply { moveTo(bounds.exactCenterX(), bounds.exactCenterY()) }
+            return dispatchSimpleGesture(path, 70L)
+        }
+        return false
+    }
+
+    private fun dispatchSimpleGesture(path: Path, durationMs: Long): Boolean {
+        return try {
+            val stroke = GestureDescription.StrokeDescription(path, 0L, durationMs)
+            val gesture = GestureDescription.Builder().addStroke(stroke).build()
+            dispatchGesture(gesture, null, null)
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun clickCameraShutterInternal(root: AccessibilityNodeInfo, pkg: String): Boolean {
+        val idSuffixes = listOf(
+            "shutter_button", "camera_shutter_button", "btn_shutter",
+            "capture_button", "photo_shutter_button", "v9_shutter_button_internal"
+        )
+        for (suffix in idSuffixes) {
+            if (clickById(root, "$pkg:id/$suffix")) return true
+        }
+        val descHits = listOf(
+            "Shutter", "Take photo", "Take picture", "Capture", "Take a photo",
+            "Camera button", "Photo button", "Click photo", "Snap"
+        )
+        if (clickByDesc(root, descHits)) return true
+
+        // Fallback: tap a centered button in the bottom 28% of the screen (standard camera shutter zone!)
+        val dm = resources.displayMetrics
+        val centerX = dm.widthPixels / 2
+        val minTop = (dm.heightPixels * 0.68f).toInt()
+        val rect = Rect()
+        val q = ArrayDeque<AccessibilityNodeInfo>()
+        q.add(root)
+        var best: Pair<AccessibilityNodeInfo, Rect>? = null
+        var bestDist = Int.MAX_VALUE
+        while (q.isNotEmpty()) {
+            val n = q.removeFirst()
+            if (n.isClickable && n.isVisibleToUser) {
+                n.getBoundsInScreen(rect)
+                if (rect.top >= minTop && rect.width() >= dpPx(48) && rect.height() >= dpPx(48)) {
+                    val dist = kotlin.math.abs(rect.centerX() - centerX)
+                    if (dist < dpPx(90) && dist < bestDist) {
+                        bestDist = dist
+                        best = n to Rect(rect)
+                    }
+                }
+            }
+            for (i in 0 until n.childCount) n.getChild(i)?.let { q.add(it) }
+        }
+        if (best != null) {
+            return tapNodeOrGesture(best.first, best.second)
+        }
+        // Final hardware-agnostic gesture tap on bottom-center shutter circle ONLY inside camera packages
+        if (isCameraPackage(pkg)) {
+            val path = Path().apply {
+                moveTo(dm.widthPixels / 2f, dm.heightPixels * 0.855f)
+            }
+            return dispatchSimpleGesture(path, 90L)
+        }
+        return false
     }
 
     private fun isYouTubeVideoPlayingScreen(root: AccessibilityNodeInfo): Boolean {
@@ -160,23 +512,33 @@ class BondhuAccessibilityService : AccessibilityService() {
         return false
     }
 
-    private fun clickFirstYouTubeVideo(root: AccessibilityNodeInfo, query: String): Boolean {
+    private fun clickOrdinalContentCard(root: AccessibilityNodeInfo, ordinal: Int, query: String): Boolean {
+        val cards = findContentCards(root, query)
+        if (cards.isEmpty()) return false
+        val target = if (ordinal == -1) cards.last() else cards.getOrNull((ordinal - 1).coerceAtLeast(0)) ?: cards.first()
+        val r = Rect()
+        target.first.getBoundsInScreen(r)
+        return tapNodeOrGesture(target.first, r)
+    }
+
+    private fun findContentCards(root: AccessibilityNodeInfo, query: String): List<Pair<AccessibilityNodeInfo, String>> {
         val dm = resources.displayMetrics
         val screenW = dm.widthPixels
         val screenH = dm.heightPixels
-        val minTop = (screenH * 0.16f).toInt()
-        val maxBottom = (screenH * 0.88f).toInt()
+        val minTop = (screenH * 0.14f).toInt()
+        val maxBottom = (screenH * 0.89f).toInt()
         val queryWords = query.lowercase()
             .split(Regex("\\s+"))
             .filter { it.length >= 3 && it !in setOf("song", "music", "video", "play", "open", "the", "and") }
         val skipPhrases = listOf(
             "sponsored", "ad ", "search", "voice search", "filter", "navigate up", "back",
-            "cast", "more actions", "subscribe", "share", "menu", "clear", "shorts"
+            "cast", "more actions", "subscribe", "share", "menu", "clear", "shorts", "home", "subscriptions", "library"
         )
 
-        val candidates = mutableListOf<AccessibilityNodeInfo>()
-        val fallbackLargeCards = mutableListOf<AccessibilityNodeInfo>()
+        val preferred = mutableListOf<Pair<AccessibilityNodeInfo, String>>()
+        val fallbackLarge = mutableListOf<Pair<AccessibilityNodeInfo, String>>()
         val rect = Rect()
+        val seenTops = mutableListOf<Int>()
 
         val q = ArrayDeque<AccessibilityNodeInfo>()
         q.add(root)
@@ -186,24 +548,26 @@ class BondhuAccessibilityService : AccessibilityService() {
                 n.getBoundsInScreen(rect)
                 val w = rect.width()
                 val h = rect.height()
-                val inResultsBand = rect.top >= minTop && rect.top <= maxBottom && w >= screenW * 0.55f && h >= dpPx(72)
-                if (inResultsBand) {
-                    val combined = collectSubtreeLabel(n).lowercase()
-                    val isSkip = skipPhrases.any { combined.startsWith(it) || combined == it.trim() } ||
-                        combined.contains("sponsored") || combined.contains("install")
+                val inBand = rect.top >= minTop && rect.top <= maxBottom && w >= screenW * 0.52f && h >= dpPx(64)
+                if (inBand) {
+                    val combined = collectSubtreeLabel(n)
+                    val low = combined.lowercase()
+                    val isSkip = skipPhrases.any { low.startsWith(it) || low == it.trim() } ||
+                        low.contains("sponsored") || low.contains("install now")
                     if (!isSkip) {
-                        val hasVideoMeta = combined.contains("view") ||
-                            combined.contains("ago") ||
-                            combined.contains("minute") ||
-                            combined.contains("second") ||
-                            combined.contains("hour") ||
-                            combined.contains("go to channel") ||
-                            combined.contains("play video")
-                        val matchesQuery = queryWords.isNotEmpty() && queryWords.any { combined.contains(it) }
-                        if (hasVideoMeta || matchesQuery) {
-                            candidates.add(n)
-                        } else if (h >= dpPx(140)) {
-                            fallbackLargeCards.add(n)
+                        val hasMeta = low.contains("view") ||
+                            low.contains("ago") ||
+                            low.contains("minute") ||
+                            low.contains("second") ||
+                            low.contains("hour") ||
+                            low.contains("go to channel") ||
+                            low.contains("play video") ||
+                            combined.length >= 22
+                        val matchesQuery = queryWords.isNotEmpty() && queryWords.any { low.contains(it) }
+                        if (hasMeta || matchesQuery) {
+                            preferred.add(n to combined)
+                        } else if (h >= dpPx(130)) {
+                            fallbackLarge.add(n to combined)
                         }
                     }
                 }
@@ -211,17 +575,23 @@ class BondhuAccessibilityService : AccessibilityService() {
             for (i in 0 until n.childCount) n.getChild(i)?.let { q.add(it) }
         }
 
-        // Prefer first card matching metadata/query, sorted top-to-bottom on screen
-        val bestList = (if (candidates.isNotEmpty()) candidates else fallbackLargeCards)
-            .sortedBy { node ->
+        val rawSorted = (if (preferred.isNotEmpty()) preferred else fallbackLarge)
+            .sortedBy { (node, _) ->
                 val r = Rect()
                 node.getBoundsInScreen(r)
                 r.top
             }
-        for (node in bestList) {
-            if (node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
+
+        // Dedupe overlapping nested clickable nodes that represent the same video/chat card
+        val unique = mutableListOf<Pair<AccessibilityNodeInfo, String>>()
+        for (item in rawSorted) {
+            item.first.getBoundsInScreen(rect)
+            if (seenTops.none { kotlin.math.abs(it - rect.top) < dpPx(48) }) {
+                seenTops.add(rect.top)
+                unique.add(item)
+            }
         }
-        return false
+        return unique
     }
 
     private fun collectSubtreeLabel(node: AccessibilityNodeInfo): String {
@@ -238,8 +608,6 @@ class BondhuAccessibilityService : AccessibilityService() {
         }
         return sb.toString().trim()
     }
-
-    private fun dpPx(dp: Int): Int = (dp * resources.displayMetrics.density).toInt()
 
     private fun fillOtpInput(root: AccessibilityNodeInfo, otp: String): Boolean {
         val q = ArrayDeque<AccessibilityNodeInfo>()
@@ -303,9 +671,21 @@ class BondhuAccessibilityService : AccessibilityService() {
         return false
     }
 
+    private fun dpPx(dp: Int): Int = (dp * resources.displayMetrics.density).toInt()
+
     companion object {
         @Volatile
         private var activeGoal: PendingAccessibilityGoal? = null
+
+        @Volatile
+        var instance: BondhuAccessibilityService? = null
+            private set
+
+        fun isCameraPackage(pkg: String): Boolean {
+            val low = pkg.lowercase()
+            return low.contains("camera") || low.contains("oplus.camera") ||
+                low.contains("googlecamera") || low.contains("miui.camera")
+        }
 
         fun armGoal(
             type: PendingGoalType,

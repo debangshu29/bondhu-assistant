@@ -108,6 +108,33 @@ object PhoneActions {
         }
     }
 
+    /**
+     * Opens Camera (if not already open) AND presses the shutter button via Accessibility Service!
+     */
+    fun takePhoto(context: Context): String {
+        val svc = BondhuAccessibilityService.instance
+        val activePkg = svc?.getActiveAppPackage().orEmpty()
+        if (svc != null && BondhuAccessibilityService.isCameraPackage(activePkg)) {
+            val ok = svc.clickShutterOnCurrentCamera()
+            return if (ok) {
+                "ছবি তুলে দিয়েছি! (Photo clicked!)"
+            } else {
+                "Camera খোলা আছে, কিন্তু shutter বাটনটি খুঁজে পাইনি — দয়া করে নিচের গোল বাটনে ট্যাপ করুন।"
+            }
+        }
+        if (BondhuAccessibilityService.isEnabled(context)) {
+            BondhuAccessibilityService.armGoal(
+                type = PendingGoalType.CAMERA_TAKE_PHOTO,
+                timeoutMs = 15_000L,
+                delayMs = 1_800L
+            )
+            openCamera(context)
+            return "Camera খুলে ছবি তুলে দিচ্ছি।"
+        }
+        openCamera(context)
+        return "Camera খুলে দিয়েছি। নিজে ছবি তুলতে Auto-Tap Helper চালু করুন (Accessibility → Bondhu)।"
+    }
+
     fun openAppByPackage(context: Context, packageName: String, friendlyName: String): String {
         val launch = context.packageManager.getLaunchIntentForPackage(packageName)
         return if (launch != null) {

@@ -72,8 +72,8 @@ class OfflineIntentAndPhoneticTest {
         assertEquals(OfflineCommand.CallNextFamily, OfflineIntentMatcher.match("call next"))
         assertEquals(OfflineCommand.ReadMessages, OfflineIntentMatcher.match("read my messages"))
         // Camera MUST win over Photos/Gallery when both words appear!
-        assertEquals(OfflineCommand.OpenCamera, OfflineIntentMatcher.match("open camera and take a photo"))
-        assertEquals(OfflineCommand.OpenCamera, OfflineIntentMatcher.match("open the camera and take photos"))
+        assertEquals(OfflineCommand.TakePhoto, OfflineIntentMatcher.match("open camera and take a photo"))
+        assertEquals(OfflineCommand.TakePhoto, OfflineIntentMatcher.match("open the camera and take photos"))
     }
 
     @Test
@@ -141,5 +141,28 @@ class OfflineIntentAndPhoneticTest {
         assertEquals("hello", p5.message)
 
         assertEquals(OfflineCommand.OpenCamera, OfflineIntentMatcher.match("opan camra"))
+    }
+
+    @Test
+    fun matchesUniversalScreenPilotCommands() {
+        assertEquals(OfflineCommand.TakePhoto, OfflineIntentMatcher.match("open camera and take a photo"))
+        assertEquals(OfflineCommand.TakePhoto, OfflineIntentMatcher.match("take a photo"))
+        assertEquals(OfflineCommand.TakePhoto, OfflineIntentMatcher.match("click a photo"))
+        assertEquals(OfflineCommand.OpenCamera, OfflineIntentMatcher.match("open camera"))
+
+        assertEquals(OfflineCommand.ScrollScreen("down"), OfflineIntentMatcher.match("scroll down"))
+        assertEquals(OfflineCommand.ScrollScreen("up"), OfflineIntentMatcher.match("scroll up"))
+        assertEquals(OfflineCommand.GoBack, OfflineIntentMatcher.match("go back"))
+        assertEquals(OfflineCommand.GoHome, OfflineIntentMatcher.match("go home"))
+
+        val v1 = OfflineIntentMatcher.match("open youtube and play a video") as OfflineCommand.TapOrdinalItem
+        assertEquals(1, v1.ordinal)
+        assertTrue(v1.openYouTubeFirst)
+
+        val v3 = OfflineIntentMatcher.match("play the third video from the top") as OfflineCommand.TapOrdinalItem
+        assertEquals(3, v3.ordinal)
+
+        val vLast = OfflineIntentMatcher.match("open the last video") as OfflineCommand.TapOrdinalItem
+        assertEquals(-1, vLast.ordinal)
     }
 }
