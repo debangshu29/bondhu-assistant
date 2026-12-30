@@ -19,6 +19,10 @@
     <string name="action_copy_all">Copy All</string>
     <string name="action_share">Share</string>
     <string name="action_refresh">Refresh</string>
+    <string name="action_delete">Delete</string>
+    <string name="action_add">Add</string>
+    <string name="action_test">Test</string>
+    <string name="action_test_all">Test All</string>
 
     <!-- Home screen -->
     <string name="home_brand_title">বন্ধু • Bondhu</string>
@@ -40,7 +44,7 @@
     <string name="home_floating_title">Floating Bondhu</string>
     <string name="home_floating_subtitle">Show cute character on all apps</string>
 
-    <!-- Family Setup -->
+    <!-- Family Setup Shell & PIN -->
     <string name="family_setup_title">Family Setup</string>
     <string name="tab_general">General</string>
     <string name="tab_bills">Bills</string>
@@ -60,4 +64,51 @@
     <string name="pin_err_short">Please enter at least 4 digits.</string>
     <string name="pin_err_wrong">Wrong PIN. Try again.</string>
     <string name="vault_warning_title">Vault Recovery Warning</string>
+
+    <!-- General Settings Sections -->
+    <string name="sec_language">Language (Bengali / English / Banglish)</string>
+    <string name="sec_listening_pace">Smart Hybrid Listening Pace</string>
+    <string name="sec_voice_privacy">Voice &amp; Privacy</string>
+    <string name="sec_app_updates">App Updates (In-App)</string>
+    <string name="sec_helpers">Calls, Messages &amp; Auto-Tap Helper</string>
+    <string name="sec_emergency">Emergency Contacts (Priority Order)</string>
+    <string name="sec_backup">Encrypted Backup &amp; Restore</string>
+    <string name="sec_health_warning">Background Service Health Warning</string>
+    <string name="health_a11y_killed">Auto-Tap Helper looks ON, but Android stopped it in the background. Tap to toggle OFF then ON.</string>
+    <string name="health_notif_killed">Message Reader looks ON, but Android stopped it. Tap to toggle OFF then ON.</string>
+    <string name="health_battery_restricted">Battery optimization may stop Bondhu on Samsung/Android phones. Set Battery to Unrestricted.</string>
+    <string name="health_fix_battery">Allow Unrestricted Battery</string>
+    <string name="health_fix_a11y">Re-enable Auto-Tap Helper</string>
+    <string name="health_fix_notif">Re-enable Message Reader</string>
+    <string name="backup_desc">Exports all API keys, Vault items, cards, contacts, bills, reminders &amp; settings into a passphrase-encrypted .bondhu file.</string>
+    <string name="backup_export_btn">Export Encrypted Backup</string>
+    <string name="backup_import_btn">Restore From Backup</string>
+    <string name="backup_pass_label">Backup passphrase (min 4 chars)</string>
+    <string name="voice_debug_title">Voice Diagnostic Log</string>
+    <string name="voice_debug_subtitle">Logs raw → cleaned Bengali Whisper transcripts inside Activity History for tuning.</string>
+    <string name="btn_check_update">Check Update</string>
+    <string name="btn_install_update">Install Update Now</string>
+    <string name="btn_pick_contact">Pick From Phone Contacts</string>
+    <string name="btn_add_contact">Add Contact Manually</string>
+
+    <!-- Free AI, Vault, History, Audit -->
+    <string name="btn_add_key">Add Key</string>
+    <string name="btn_reset_counter">Reset Counter</string>
+    <string name="sec_saved_cards">Saved Cards (Max 2 • Encrypted Offline)</string>
+    <string name="btn_add_vault_item">Add Vault Item (Name / Phone / Address / ID)</string>
+    <string name="btn_save_card_offline">Save Card Offline</string>
+    <string name="history_empty">Nothing logged yet.</string>
+    <string name="audit_empty">Zero data has been sent online yet. ✨</string>
+
+    <!-- Bills, Messages, Reminders, Learning -->
+    <string name="bills_title">Household Bills &amp; Reminders</string>
+    <string name="bills_add_btn">+ Add Bill</string>
+    <string name="messages_title">Messages &amp; Scam Check</string>
+    <string name="messages_read_all">Read Unread Aloud</string>
+    <string name="messages_empty">No messages captured yet.</string>
+    <string name="reminders_title">Reminders</string>
+    <string name="reminders_add_btn">Add Reminder</string>
+    <string name="reminders_empty">No reminders yet. Add a medicine or daily reminder!</string>
+    <string name="learning_title">Learn Step by Step</string>
+    <string name="learning_read_aloud">Read Aloud</string>
 </resources>

@@ -11,7 +11,6 @@ import com.bondhu.assistant.actions.CheckoutFeeInspector
 import com.bondhu.assistant.actions.ConfirmChoice
 import com.bondhu.assistant.actions.ContactsHelper
 import com.bondhu.assistant.actions.FamilyAlertHelper
-import com.bondhu.assistant.actions.LocalBnTranslator
 import com.bondhu.assistant.actions.OfflineCommand
 import com.bondhu.assistant.actions.OfflineIntentMatcher
 import com.bondhu.assistant.actions.PaymentGateDecision
@@ -72,7 +71,6 @@ class BondhuEngine(private val appContext: Context) {
     val logsStore = AppLogsStore(appContext)
     val usageTracker = UsageTracker(appContext)
     val aiRouter = FreeAiRouter(prefs, vaultStore, logsStore, usageTracker)
-    val bnTranslator = LocalBnTranslator()
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -94,19 +92,24 @@ class BondhuEngine(private val appContext: Context) {
     private var pendingCardPayAmount: Int? = null
     private var pendingCashAppName: String = ""
 
-    // v3.1: Thread-safe Vision Agent memory + Cross-Turn ConversationMemory + Persistent Card Guard + Tap Debounce
+    // v4.1: Thread-safe ConversationMemory + extracted VisionAgentRunner + Tap Debounce
     val conversationMemory = ConversationMemory()
-    private var autopilotGoal: String = ""
-    private var autopilotChecklist: String = ""
-    private var autopilotLastAskedQuestion: String = ""
-    private var autopilotLastUserReply: String = ""
-    private var autopilotAddApproved: Boolean = false
-    private val autopilotHistory = CopyOnWriteArrayList<String>()
-    private val autopilotNotebook = CopyOnWriteArrayList<String>()
-    private var autopilotWaitingForAnswer: Boolean = false
-    private var autopilotJob: Job? = null
+    private val visionRunner = VisionAgentRunner(
+        appContext = appContext,
+        scope = scope,
+        prefs = prefs,
+        vaultStore = vaultStore,
+        logsStore = logsStore,
+        aiRouter = aiRouter,
+        conversationMemory = conversationMemory,
+        onStateUpdate = { state, reply, summary ->
+            _ui.update { it.copy(state = state, replyText = reply, activeTaskSummary = summary) }
+        },
+        onSetIdleState = { _ui.update { it.copy(state = BondhuState.IDLE) } },
+        onClearSummary = { _ui.update { it.copy(activeTaskSummary = "") } },
+        respond = ::respond
+    )
     private var lastStartTalkMs: Long = 0L
-    private val maxAutopilotSteps = 45
 
     init {
         SafeCardPaymentEngine.bindPersistence(appContext)
@@ -333,16 +336,7 @@ class BondhuEngine(private val appContext: Context) {
         speaker.stop()
         activeTaskJob?.cancel()
         activeTaskJob = null
-        autopilotJob?.cancel()
-        autopilotJob = null
-        autopilotGoal = ""
-        autopilotChecklist = ""
-        autopilotLastAskedQuestion = ""
-        autopilotLastUserReply = ""
-        autopilotAddApproved = false
-        autopilotHistory.clear()
-        autopilotNotebook.clear()
-        autopilotWaitingForAnswer = false
+        visionRunner.reset()
         activeContextText = ""
         expectFollowUpAfterSpeak = false
         BondhuAccessibilityService.clearGoal()
@@ -555,330 +549,8 @@ class BondhuEngine(private val appContext: Context) {
      * 5. Pauses & auto-opens mic on ASK_USER or before ANY risky Order/Pay/Book/Delete button!
      */
     private fun startAutopilotLoop(goal: String, resume: Boolean) {
-        autopilotJob?.cancel()
         activeTaskJob?.cancel()
-        if (!resume) {
-            autopilotGoal = goal
-            autopilotChecklist = "[ ] Start goal: $goal"
-            autopilotLastAskedQuestion = ""
-            autopilotLastUserReply = ""
-            autopilotHistory.clear()
-            autopilotNotebook.clear()
-        }
-        autopilotWaitingForAnswer = false
-        logsStore.logActivity("Vision Agent ${if (resume) "resumed" else "started"}: ${goal.take(80)}", "VISION")
-
-        autopilotJob = scope.launch {
-            val sysPrompt = VisionAgentProtocol.buildVisionSystemPrompt()
-            var lastFingerprint = ""
-            var stuckCount = 0
-            var parseRetries = 0
-            var justWaited = false
-            var lastActionDesc = if (resume && autopilotLastUserReply.isNotBlank()) {
-                "RESUMED AFTER USER REPLY -> Bondhu previously asked: \"${autopilotLastAskedQuestion.take(160)}\" | User answered: \"${autopilotLastUserReply.take(120)}\" (DO NOT repeat that question — ACT on the user's answer NOW!)"
-            } else {
-                "None (first step)"
-            }
-
-            for (stepNum in 1..maxAutopilotSteps) {
-                val svc = BondhuAccessibilityService.instance
-                if (svc == null) {
-                    respond("অ্যাপে কাজ করতে Family Setup → Auto-Tap Helper চালু করুন।")
-                    return@launch
-                }
-
-                _ui.update {
-                    it.copy(
-                        state = BondhuState.WORKING,
-                        replyText = "Step $stepNum: দেখছি ও ভাবছি…",
-                        activeTaskSummary = goal.take(65)
-                    )
-                }
-
-                // Step A: Privacy gate check FIRST (never even photograph banking/UPI/password apps!)
-                val activePkg = svc.getActiveAppPackage()
-                if (com.bondhu.assistant.privacy.PrivacyGatekeeper.isBlockedPackage(activePkg)) {
-                    logsStore.logActivity("Vision Agent stopped on banking/UPI app: $activePkg", "PRIVACY")
-                    autopilotGoal = ""
-                    autopilotChecklist = ""
-                    autopilotHistory.clear()
-                    respond("ব্যাংক বা UPI অ্যাপ আমার নিরাপত্তার সীমার বাইরে — আমি থেমে গেছি। দয়া করে নিজে কাজ করুন।")
-                    return@launch
-                }
-
-                // Step B: Capture real Set-of-Mark + Privacy-Badged JPEG (~40 KB, overlay hidden!)
-                val visionFrame = svc.captureVisionFrame(
-                    vaultEntries = vaultStore.loadEntries(),
-                    cards = vaultStore.loadCards()
-                )
-                val richSnap = if (visionFrame == null) svc.captureRichScreenMap() else null
-                if (richSnap != null && richSnap.isBlocked) {
-                    logsStore.logActivity("Vision Agent shielded payment/PIN screen: ${richSnap.packageName}", "PRIVACY")
-                    autopilotGoal = ""
-                    autopilotChecklist = ""
-                    respond("এটি ব্যাংক/PIN বা পেমেন্ট স্ক্রিন — নিরাপত্তার জন্য থেমে গেছি।")
-                    return@launch
-                }
-
-                val curPkg = visionFrame?.packageName?.ifBlank { activePkg } ?: activePkg
-                val legendText = visionFrame?.marksLegend ?: richSnap?.compactText.orEmpty()
-                val fp = AutopilotParser.screenFingerprint(curPkg, legendText)
-                // Do NOT penalize stuckCount right after an intentional WAIT step!
-                if (!justWaited) {
-                    if (fp == lastFingerprint && stepNum > 1) stuckCount++ else stuckCount = 0
-                }
-                justWaited = false
-                lastFingerprint = fp
-
-                if (stuckCount >= 3) {
-                    autopilotWaitingForAnswer = true
-                    _ui.update { it.copy(activeTaskSummary = "") }
-                    val appShort = curPkg.substringAfterLast('.').ifBlank { "the screen" }
-                    logsStore.logActivity("Vision Agent stuck after 3 tries on $curPkg", "VISION")
-                    respond("'$appShort'-এর একই স্ক্রিনে ৩ বার চেষ্টা করেছি কিন্তু পেজটি বদলায়নি। অন্যভাবে বা অন্য অ্যাপে চেষ্টা করব?", openFollowUp = true)
-                    return@launch
-                }
-
-                val stuckNote = if (stuckCount >= 2) {
-                    "\nWARNING: Screen did NOT change after last 2 actions! Do NOT repeat that step — try a different mark, TAP_XY, category, BACK, SCROLL, or ASK_USER!\n"
-                } else ""
-
-                // v2.2.0: Local SIM carrier + ALL installed non-banking apps + masked ID match check (zero secrets!)
-                val envSnapshot = PhoneEnvironmentInspector.inspect(appContext)
-                val savedBills = vaultStore.loadHouseholdBills()
-                val envContext = PhoneEnvironmentInspector.buildPromptContext(envSnapshot, savedBills)
-                val idCheckNote = PhoneEnvironmentInspector.buildLocalIdMatchReport(
-                    screenText = legendText,
-                    bills = savedBills,
-                    vaultEntries = vaultStore.loadEntries()
-                )
-
-                val memBlock = conversationMemory.buildContextBlock()
-                val stateText = buildString {
-                    append("USER_GOAL: $autopilotGoal\n")
-                    append("USER_LANGUAGE_PREF: ${prefs.languagePref.id}\n")
-                    append("CURRENT_APP: $curPkg\n")
-                    append("PHONE_ENV:\n$envContext\n")
-                    if (idCheckNote.isNotBlank()) append("LOCAL_ID_MATCH: $idCheckNote\n")
-                    if (memBlock.isNotBlank()) append("$memBlock\n")
-                    append("PREVIOUS_PLAN: $autopilotChecklist\n")
-                    if (autopilotNotebook.isNotEmpty()) {
-                        append("NOTEBOOK (saved candidates across scrolls & apps — compare ALL before answering!):\n")
-                        append(autopilotNotebook.takeLast(18).joinToString("\n") { "- $it" })
-                        append("\n")
-                    }
-                    append("LAST_ACTION: $lastActionDesc\n")
-                    if (autopilotHistory.isNotEmpty()) {
-                        append("RECENT_STEPS:\n${autopilotHistory.takeLast(10).joinToString("\n")}\n")
-                    }
-                    if (stuckNote.isNotBlank()) append(stuckNote)
-                    if (visionFrame != null) {
-                        append("MARKS_LEGEND (${visionFrame.markCount} orange boxes, ${visionFrame.badgeCount} privacy badges):\n")
-                        append(visionFrame.marksLegend.take(2600))
-                    } else {
-                        append("TEXT_MAP (screenshot unavailable):\n")
-                        append(richSnap?.compactText?.take(3000) ?: "(No app window visible)")
-                    }
-                }
-
-                val aiRes = if (visionFrame != null) {
-                    aiRouter.askVisionStep(sysPrompt, stateText, visionFrame.jpegBase64, visionFrame.jpegBytesCount)
-                } else {
-                    aiRouter.askAutopilotStep(sysPrompt, stateText)
-                }
-
-                if (!isActive) return@launch
-                if (!aiRes.success) {
-                    autopilotGoal = ""
-                    logsStore.logActivity("Vision Agent AI error step $stepNum: ${aiRes.providerUsed}", "ERROR")
-                    respond(aiRes.text)
-                    return@launch
-                }
-
-                val decision = VisionAgentProtocol.parseDecision(aiRes.text)
-                if (decision.checklist.isNotBlank()) autopilotChecklist = decision.checklist
-                if (decision.note.isNotBlank() && autopilotNotebook.none { it.equals(decision.note, ignoreCase = true) }) {
-                    autopilotNotebook.add(decision.note)
-                    conversationMemory.recordCandidate(decision.note)
-                    if (autopilotNotebook.size > 18) autopilotNotebook.removeAt(0)
-                    logsStore.logActivity("Saved note #$stepNum: ${decision.note.take(80)}", "COMPARE")
-                }
-                if (decision.reflection.isNotBlank()) {
-                    logsStore.logActivity("Reflect #$stepNum: ${decision.reflection.take(80)}", "VISION")
-                }
-
-                when (val act = decision.action) {
-                    is VisionAction.OpenApp -> {
-                        if (VisionAgentProtocol.isBankOrUpiRequest("open ${act.appName}")) {
-                            respond("ব্যাংক বা UPI অ্যাপ আমার নিরাপত্তার সীমার বাইরে।")
-                            return@launch
-                        }
-                        val msg = PhoneActions.openAnyInstalledApp(appContext, act.appName)
-                        lastActionDesc = "OPEN_APP ${act.appName} -> $msg"
-                        autopilotHistory.add("S$stepNum [$curPkg]: $lastActionDesc")
-                        logsStore.logActivity("S$stepNum: OPEN_APP ${act.appName}", "VISION")
-                        _ui.update { it.copy(state = BondhuState.WORKING, replyText = msg) }
-                        AutopilotTiming.pauseSafely(2100L)
-                    }
-                    is VisionAction.TapMark -> {
-                        val el = svc.getElementByIndex(act.mark)
-                        val label = el?.label.orEmpty().ifBlank { act.reason }
-                        if (VisionAgentProtocol.isAddToCartAction(label, act.reason) && !autopilotAddApproved) {
-                            autopilotLastAskedQuestion = "Should I add '${label.take(45)}' to your cart? Yes or No."
-                            autopilotWaitingForAnswer = true
-                            _ui.update { it.copy(activeTaskSummary = "") }
-                            logsStore.logActivity("S$stepNum: Asked before Add '${label.take(35)}'", "SAFETY")
-                            respond(
-                                if (prefs.languagePref == LanguagePref.ENGLISH_ONLY) {
-                                    "Should I add '${label.take(45)}' to your cart? Yes or No."
-                                } else {
-                                    "'${label.take(45)}' কার্টে যোগ করব? Yes বা No বলুন।"
-                                },
-                                openFollowUp = true
-                            )
-                            return@launch
-                        }
-                        if (VisionAgentProtocol.isAddToCartAction(label, act.reason)) {
-                            autopilotAddApproved = false // consume one-time approval immediately
-                        }
-                        if (VisionAgentProtocol.isRiskyLabel(label) || VisionAgentProtocol.isRiskyLabel(act.reason)) {
-                            autopilotWaitingForAnswer = true
-                            _ui.update { it.copy(activeTaskSummary = "") }
-                            logsStore.logActivity("S$stepNum: Paused before risky '${label.take(40)}'", "SAFETY")
-                            respond("পরের বাটনটি হলো '${label.take(45)}' — আমি কি এগিয়ে যাব? Yes বা No বলুন।", openFollowUp = true)
-                            return@launch
-                        }
-                        _ui.update { it.copy(state = BondhuState.IDLE) }
-                        AutopilotTiming.pauseSafely(180L)
-                        val (ok, tapped) = svc.tapElementByIndex(act.mark)
-                        lastActionDesc = "TAP_MARK #${act.mark} \"${tapped.take(35)}\" (${if (ok) "OK" else "FAILED"})"
-                        autopilotHistory.add("S$stepNum [$curPkg]: $lastActionDesc")
-                        logsStore.logActivity("S$stepNum [$curPkg]: $lastActionDesc", "VISION")
-                        AutopilotTiming.pauseSafely(1500L)
-                    }
-                    is VisionAction.TapXY -> {
-                        if (VisionAgentProtocol.isRiskyLabel(act.reason)) {
-                            autopilotWaitingForAnswer = true
-                            _ui.update { it.copy(activeTaskSummary = "") }
-                            respond("পরের কাজটি হলো '${act.reason}' — আমি কি এগিয়ে যাব? Yes বা No বলুন।", openFollowUp = true)
-                            return@launch
-                        }
-                        _ui.update { it.copy(state = BondhuState.IDLE) }
-                        AutopilotTiming.pauseSafely(180L)
-                        val ok = svc.tapNormalized(act.normX, act.normY)
-                        lastActionDesc = "TAP_XY (${act.normX},${act.normY}) \"${act.reason}\" (${if (ok) "OK" else "FAILED"})"
-                        autopilotHistory.add("S$stepNum [$curPkg]: $lastActionDesc")
-                        logsStore.logActivity("S$stepNum [$curPkg]: $lastActionDesc", "VISION")
-                        AutopilotTiming.pauseSafely(1500L)
-                    }
-                    is VisionAction.TypeMark -> {
-                        _ui.update { it.copy(state = BondhuState.IDLE) }
-                        AutopilotTiming.pauseSafely(180L)
-                        val ok = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                            val byIdx = if (act.mark > 0) svc.smartTypeAndSubmit(act.mark, act.text, act.submit) else false
-                            if (byIdx) true else svc.typeIntoBestOpenInput(act.text, act.submit)
-                        }
-                        lastActionDesc = "TYPE \"${act.text}\" submit=${act.submit} (${if (ok) "OK" else "FAILED — try category or scroll!"})"
-                        autopilotHistory.add("S$stepNum [$curPkg]: $lastActionDesc")
-                        logsStore.logActivity("S$stepNum [$curPkg]: $lastActionDesc", "VISION")
-                        AutopilotTiming.pauseSafely(if (ok) 1900L else 950L)
-                    }
-                    is VisionAction.Scroll -> {
-                        _ui.update { it.copy(state = BondhuState.IDLE) }
-                        AutopilotTiming.pauseSafely(180L)
-                        val ok = svc.scrollCurrentScreen(act.direction)
-                        lastActionDesc = "SCROLL ${act.direction} (${if (ok) "OK" else "FAILED"})"
-                        autopilotHistory.add("S$stepNum [$curPkg]: $lastActionDesc")
-                        logsStore.logActivity("S$stepNum [$curPkg]: $lastActionDesc", "VISION")
-                        AutopilotTiming.pauseSafely(1200L)
-                    }
-                    is VisionAction.Wait -> {
-                        justWaited = true
-                        lastActionDesc = "WAIT ${act.seconds}s (let screen finish loading)"
-                        logsStore.logActivity("S$stepNum [$curPkg]: WAIT ${act.seconds}s", "VISION")
-                        AutopilotTiming.pauseSafely(act.seconds * 1000L)
-                    }
-                    is VisionAction.RetryParse -> {
-                        parseRetries++
-                        logsStore.logActivity("S$stepNum: Retrying AI ($parseRetries/3): ${act.rawPreview.take(90)}", "VISION")
-                        if (parseRetries >= 3) {
-                            autopilotWaitingForAnswer = true
-                            _ui.update { it.copy(activeTaskSummary = "") }
-                            respond("AI থেকে অসম্পূর্ণ উত্তর এসেছে — আবার চেষ্টা করব?", openFollowUp = true)
-                            return@launch
-                        }
-                        lastActionDesc = "PREVIOUS_OUTPUT_WAS_INVALID (\"${act.rawPreview}\"). Output ALL 4 lines ending with a valid ACTION: command!"
-                        AutopilotTiming.pauseSafely(350L)
-                    }
-                    VisionAction.Back -> {
-                        svc.goBack()
-                        lastActionDesc = "BACK"
-                        autopilotHistory.add("S$stepNum [$curPkg]: BACK")
-                        logsStore.logActivity("S$stepNum [$curPkg]: BACK", "VISION")
-                        AutopilotTiming.pauseSafely(1150L)
-                    }
-                    VisionAction.Home -> {
-                        svc.goHome()
-                        lastActionDesc = "HOME"
-                        autopilotHistory.add("S$stepNum [$curPkg]: HOME")
-                        logsStore.logActivity("S$stepNum [$curPkg]: HOME", "VISION")
-                        AutopilotTiming.pauseSafely(1150L)
-                    }
-                    is VisionAction.AskUser -> {
-                        val isResumedFirstStep = autopilotLastAskedQuestion.isNotBlank() &&
-                            autopilotLastUserReply.isNotBlank() &&
-                            stepNum == 1 &&
-                            resume
-                        if (isResumedFirstStep && VisionAgentProtocol.isLikelyRepeatedQuestion(autopilotLastAskedQuestion, act.question)) {
-                            // Anti-loop safety net (100% generic!): nudge AI once to ACT instead of re-asking the same question!
-                            lastActionDesc = "BLOCKED_REPEAT_QUESTION: User already replied \"${autopilotLastUserReply.take(80)}\" to \"${autopilotLastAskedQuestion.take(80)}\". You MUST perform a concrete TAP_MARK, SCROLL, or OPEN_APP NOW — do NOT call ASK_USER with the same option again!"
-                            autopilotHistory.add("System: Blocked repeated ASK_USER after user replied \"$autopilotLastUserReply\"")
-                            autopilotLastUserReply = ""
-                            AutopilotTiming.pauseSafely(250L)
-                            continue
-                        }
-                        autopilotLastAskedQuestion = act.question
-                        autopilotLastUserReply = ""
-                        autopilotHistory.add("Bondhu asked user: \"${act.question.take(140)}\"")
-                        conversationMemory.recordAssistant(act.question, curPkg.substringAfterLast('.'))
-                        autopilotWaitingForAnswer = true
-                        _ui.update { it.copy(activeTaskSummary = "") }
-                        logsStore.logActivity("S$stepNum ASK_USER: ${act.question.take(70)}", "VISION")
-                        respond(act.question, openFollowUp = true)
-                        return@launch
-                    }
-                    is VisionAction.Done -> {
-                        conversationMemory.recordAssistant(act.summary, curPkg.substringAfterLast('.'))
-                        autopilotGoal = ""
-                        autopilotChecklist = ""
-                        autopilotLastAskedQuestion = ""
-                        autopilotLastUserReply = ""
-                        autopilotAddApproved = false
-                        autopilotHistory.clear()
-                        autopilotNotebook.clear()
-                        autopilotWaitingForAnswer = false
-                        _ui.update { it.copy(activeTaskSummary = "") }
-                        logsStore.logActivity("Vision DONE: ${act.summary.take(70)}", "VISION")
-                        respond(act.summary, openFollowUp = false)
-                        return@launch
-                    }
-                    is VisionAction.RefuseBoundary -> {
-                        autopilotGoal = ""
-                        autopilotChecklist = ""
-                        autopilotNotebook.clear()
-                        autopilotWaitingForAnswer = false
-                        _ui.update { it.copy(activeTaskSummary = "") }
-                        logsStore.logActivity("Vision REFUSED boundary: ${act.reason.take(60)}", "PRIVACY")
-                        respond("ব্যাংক বা UPI অ্যাপ আমার নিরাপত্তার সীমার বাইরে — দয়া করে নিজে কাজটি করুন।", openFollowUp = false)
-                        return@launch
-                    }
-                }
-            }
-
-            autopilotWaitingForAnswer = true
-            _ui.update { it.copy(activeTaskSummary = "") }
-            respond("অনেকগুলো ধাপ হয়ে গেছে — আমি কি চালিয়ে যাব? Yes বা No বলুন।", openFollowUp = true)
-        }
+        visionRunner.start(goal, resume)
     }
 
     /** Phase 4: Opens the chosen app visibly on screen and hands off to Autopilot (or simple search)! */
@@ -1011,12 +683,9 @@ class BondhuEngine(private val appContext: Context) {
         conversationMemory.recordUser(trimmed, curAppLabel)
 
         scope.launch {
-            // Step 1: Translate Bengali -> English LOCALLY on phone (~20ms, 0 API credits!)
-            val localEnglish = bnTranslator.translateBnToEn(trimmed)
-
-            // Step 2: Bilingual YES/NO confirmation check (works in Bengali, English, AND Banglish!)
+            // Step 1: Bilingual YES/NO confirmation check (works in Bengali, English, AND Banglish!)
             if (_ui.value.pendingConfirmation != null) {
-                when (BilingualConfirm.parse(trimmed, localEnglish)) {
+                when (BilingualConfirm.parse(trimmed, null)) {
                     ConfirmChoice.YES -> {
                         confirmPendingYes()
                         return@launch
@@ -1030,9 +699,7 @@ class BondhuEngine(private val appContext: Context) {
             }
 
             // Step 2.1: HARD BOUNDARY RULE — Banking & UPI apps are ALWAYS declined!
-            if (VisionAgentProtocol.isBankOrUpiRequest(trimmed) ||
-                (localEnglish != null && VisionAgentProtocol.isBankOrUpiRequest(localEnglish))
-            ) {
+            if (VisionAgentProtocol.isBankOrUpiRequest(trimmed)) {
                 logsStore.logActivity("Refused banking/UPI request: ${trimmed.take(55)}", "PRIVACY")
                 val msg = if (prefs.languagePref == LanguagePref.ENGLISH_ONLY) {
                     "Banking and UPI apps are outside my safety boundary. Please open it yourself (say 'Banking mode' first if needed)."
@@ -1044,7 +711,7 @@ class BondhuEngine(private val appContext: Context) {
             }
 
             // Step 2.2: If Vision Agent paused to ask a question, either resume OR cleanly break out on new app/stop!
-            if (autopilotWaitingForAnswer && autopilotGoal.isNotBlank() && _ui.value.pendingConfirmation == null) {
+            if (visionRunner.waitingForAnswer && visionRunner.goal.isNotBlank() && _ui.value.pendingConfirmation == null) {
                 val low = trimmed.lowercase()
                 if (low in setOf("stop", "cancel", "no stop", "থামো", "বাদ দাও", "বন্ধ করো") ||
                     VisionAgentProtocol.isDoneNothingElse(trimmed)
@@ -1057,34 +724,17 @@ class BondhuEngine(private val appContext: Context) {
                     return@launch
                 }
                 if (VisionAgentProtocol.isNewTaskOrAppSwitch(trimmed)) {
-                    // Break OUT of the old trapped goal while keeping ConversationMemory intact!
                     logsStore.logActivity("Switched task from old goal -> ${trimmed.take(50)}", "VISION")
-                    autopilotGoal = ""
-                    autopilotChecklist = ""
-                    autopilotLastAskedQuestion = ""
-                    autopilotLastUserReply = ""
-                    autopilotAddApproved = false
-                    autopilotHistory.clear()
-                    autopilotNotebook.clear()
-                    autopilotWaitingForAnswer = false
-                    // Fall through to handle the new command freshly!
+                    visionRunner.reset()
                 } else {
-                    autopilotWaitingForAnswer = false
-                    autopilotLastUserReply = trimmed
-                    if (VisionAgentProtocol.isExplicitAddApproval(trimmed)) {
-                        autopilotAddApproved = true
-                    }
-                    autopilotHistory.add("User answered: \"$trimmed\"")
-                    startAutopilotLoop(autopilotGoal, resume = true)
+                    visionRunner.recordUserReply(trimmed)
+                    startAutopilotLoop(visionRunner.goal, resume = true)
                     return@launch
                 }
             }
 
-            // Step 3: Dual-pass offline intent matching!
-            // Pass A: Original text (preserves exact contact names like "রাহুল" / "মা"!)
-            // Pass B: ML Kit offline English translation (catches ANY natural Bengali phrasing!)
+            // Step 3: Native offline intent matching (zero ML Kit bloat!)
             val offlineCmd = OfflineIntentMatcher.match(trimmed)
-                ?: localEnglish?.let { OfflineIntentMatcher.match(it) }
 
             // v2.3.0 AI-BRAIN ARCHITECTURE:
             // Make the Multimodal Vision Agent the DEFAULT brain for EVERY real task when Auto-Tap Helper is ON!
@@ -1105,8 +755,7 @@ class BondhuEngine(private val appContext: Context) {
 
             val isAlsoExplicitMultiStep = helperReady &&
                 !prefs.offlineOnlyMode &&
-                (AutopilotParser.looksLikeMultiStepGoal(trimmed) ||
-                    (localEnglish != null && AutopilotParser.looksLikeMultiStepGoal(localEnglish))) &&
+                AutopilotParser.looksLikeMultiStepGoal(trimmed) &&
                 offlineCmd !is OfflineCommand.CallContactByName &&
                 offlineCmd !is OfflineCommand.WhatsAppCall &&
                 offlineCmd !is OfflineCommand.WhatsAppSend &&
@@ -1131,15 +780,13 @@ class BondhuEngine(private val appContext: Context) {
                 offlineCmd !is OfflineCommand.PlayYouTube
 
             if (isComplexGoal || isAlsoExplicitMultiStep) {
-                // v2.4.1: Do NOT append garbled ML Kit translations ("stomach square"!) to Vision Agent!
-                // Gemini Vision understands noisy Bengali/Banglish speech directly much better than offline ML Kit.
                 startAutopilotLoop(trimmed, resume = false)
                 return@launch
             }
 
             val decision = ContextCoordinator.decide(
                 activeTask = activeContextText,
-                newUtterance = localEnglish ?: trimmed,
+                newUtterance = trimmed,
                 isQuickOfflineCommand = offlineCmd != null
             )
 
@@ -1156,11 +803,7 @@ class BondhuEngine(private val appContext: Context) {
                 }
                 FollowUpDecision.MERGE_CONTEXT -> {
                     activeTaskJob?.cancel()
-                    val promptForAi = if (localEnglish != null && localEnglish.lowercase() != trimmed.lowercase()) {
-                        "$trimmed (English meaning: $localEnglish)"
-                    } else {
-                        trimmed
-                    }
+                    val promptForAi = trimmed
                     val merged = if (activeContextText.isNotBlank()) "$activeContextText. $promptForAi" else promptForAi
                     activeContextText = merged
                     _ui.update {
@@ -1536,7 +1179,6 @@ class BondhuEngine(private val appContext: Context) {
 
     fun shutdown() {
         whisperListener.cancel()
-        bnTranslator.close()
         listener.destroy()
         speaker.shutdown()
     }

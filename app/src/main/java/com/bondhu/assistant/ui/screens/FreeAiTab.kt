@@ -94,7 +94,7 @@ internal fun FreeAiTab(engine: BondhuEngine) {
             TextButton(onClick = {
                 engine.usageTracker.resetToday()
                 usage = engine.usageTracker.snapshot()
-            }) { Text("Reset Counter") }
+            }) { Text(stringResource(R.string.btn_reset_counter)) }
         }
     }
 
@@ -172,7 +172,7 @@ internal fun FreeAiTab(engine: BondhuEngine) {
                                 }
                             }
                         ) {
-                            Text("Test", maxLines = 1)
+                            Text(stringResource(R.string.action_test), maxLines = 1)
                         }
                         IconButton(
                             onClick = {
@@ -200,7 +200,7 @@ internal fun FreeAiTab(engine: BondhuEngine) {
                 OutlinedButton(onClick = { saveKeyList(index, keysForProvider + "") }) {
                     Icon(Icons.Rounded.Add, contentDescription = null)
                     Spacer(modifier = Modifier.width(4.dp))
-                    Text("Add Key")
+                    Text(stringResource(R.string.btn_add_key))
                 }
                 OutlinedButton(
                     onClick = {
@@ -216,7 +216,7 @@ internal fun FreeAiTab(engine: BondhuEngine) {
                         }
                     }
                 ) {
-                    Text("Test All")
+                    Text(stringResource(R.string.action_test_all))
                 }
             }
             OutlinedTextField(

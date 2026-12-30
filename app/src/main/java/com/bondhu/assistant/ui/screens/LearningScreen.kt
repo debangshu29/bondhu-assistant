@@ -39,10 +39,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.bondhu.assistant.R
 import com.bondhu.assistant.core.LearningGuides
 import com.bondhu.assistant.core.LearningLesson
 import com.bondhu.assistant.model.BondhuState
@@ -81,11 +83,11 @@ fun LearningScreen(
                     onBack()
                 }
             }) {
-                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = BondhuColors.Ink)
+                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = stringResource(R.string.cd_back), tint = BondhuColors.Ink)
             }
             Spacer(modifier = Modifier.width(4.dp))
             Text(
-                text = activeLesson?.title ?: "Learn • ধাপে ধাপে শিখুন",
+                text = activeLesson?.title ?: stringResource(R.string.learning_title),
                 style = MaterialTheme.typography.headlineSmall,
                 color = BondhuColors.Ink
             )

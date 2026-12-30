@@ -147,6 +147,43 @@ object WavUtils {
         // If >= 1 hard foreign script character dominates (e.g. Korean / Devanagari mix like "मिनिट से टैप करूँ")
         return foreignCount * 3 >= totalLetters
     }
+
+    /**
+     * Targeted cleanup for recurring Whisper Bengali/Banglish mishearings observed on real phones
+     * (₹ amounts, common food/app words, polite exit phrases). Pure & unit-testable.
+     */
+    fun normalizeBengaliTranscript(raw: String): String {
+        var text = raw.trim().replace(Regex("\\s+"), " ")
+        if (text.isEmpty()) return text
+        val replacements = listOf(
+            "এক শ্রাকার মদ্দে" to "১০০ টাকার মধ্যে",
+            "এক শ্রাকার মধ্যে" to "১০০ টাকার মধ্যে",
+            "আক শোটা কার নি" to "১০০ টাকার নিচে",
+            "আক শো টাকার নি" to "১০০ টাকার নিচে",
+            "আক শো টাকার" to "১০০ টাকার",
+            "দের্শযেটা কার" to "১৫০ টাকার",
+            "আর্তেলের" to "আটার",
+            "অডের" to "অর্ডার",
+            "আট করে দিন" to "অ্যাড করে দিন",
+            "আড়ে করনে" to "অ্যাড করে",
+            "আট করো" to "অ্যাড করো",
+            "চিকন শোয়ারমা" to "চিকেন শাওয়ার্মা",
+            "চিকন শ্বার্মা" to "চিকেন শাওয়ার্মা",
+            "অন্লি এপ" to "Ownly অ্যাপ",
+            "অন্লি" to "Ownly",
+            "কিজুকত জাইনা" to "কিছু চাই না",
+            "রেকেদিন" to "রেখে দিন",
+            "রেখেদিন" to "রেখে দিন",
+            "বালো যেটা" to "ভালো যেটা",
+            "কম দাউমের" to "কম দামের",
+            "মত্তে" to "মধ্যে",
+            "মদ্য়" to "মধ্যে"
+        )
+        for ((bad, good) in replacements) {
+            if (text.contains(bad)) text = text.replace(bad, good)
+        }
+        return text.trim()
+    }
 }
 
 /**
@@ -182,8 +219,10 @@ class GroqWhisperListener(
     private var activeLanguageCode: String? = null
     private var sessionToken = 0L
     private val modelCooldownUntilMs = ConcurrentHashMap<String, Long>()
+    private val keyWindowTimestamps = ConcurrentHashMap<String, MutableList<Long>>()
     private val keyRotationCursor = AtomicInteger(0)
     private val rateLimitCooldownMs = 10 * 60 * 1000L
+    private val softRpmThreshold = 16 // Rotate proactively BEFORE Groq's ~20 RPM 429 hits!
 
     private val maxSessionMs = 30_000L
     private val noSpeechTimeoutMs = 10_000L
@@ -488,7 +527,12 @@ class GroqWhisperListener(
             wavFile.delete()
             if (token != sessionToken) return@launch
             if (!transcript.isNullOrBlank()) {
-                val cleaned = transcript.trim()
+                val rawTrimmed = transcript.trim()
+                val cleaned = WavUtils.normalizeBengaliTranscript(rawTrimmed)
+                if (prefs.voiceDebugLogging) {
+                    val diffTag = if (cleaned != rawTrimmed) " -> \"$cleaned\"" else ""
+                    logsStore.logActivity("Voice raw: \"$rawTrimmed\"$diffTag (${"%.1f".format(durationSec)}s)", "VOICE")
+                }
                 if (WavUtils.isGarbledTranscript(cleaned)) {
                     logsStore.logActivity("Whisper rejected garbled speech: ${cleaned.take(30)}", "OFFLINE")
                     onNoSpeech("Sorry, I didn't catch that clearly — please say it again.")
@@ -562,6 +606,16 @@ class GroqWhisperListener(
                 val cooldownKey = "k${idx + 1}:$modelName"
                 val blockedUntil = modelCooldownUntilMs[cooldownKey] ?: 0L
                 if (nowMs < blockedUntil) continue
+
+                // Proactive soft-RPM check: avoid burning a guaranteed HTTP 429 when another key/model exists!
+                val bucket = keyWindowTimestamps.getOrPut(cooldownKey) { java.util.Collections.synchronizedList(mutableListOf()) }
+                synchronized(bucket) { bucket.removeAll { (nowMs - it) > 60_000L } }
+                val hasBackup = (idx < keys.lastIndex) || (mIdx < models.lastIndex)
+                if (hasBackup && bucket.size >= softRpmThreshold) {
+                    logsStore.logActivity("Whisper proactive switch from $cooldownKey (${bucket.size} req/min)", "VOICE")
+                    continue
+                }
+                bucket.add(nowMs)
 
                 val boundary = "----BondhuBoundary${System.currentTimeMillis()}"
                 val url = URL("https://api.groq.com/openai/v1/audio/transcriptions")

@@ -20,6 +20,7 @@ import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Contacts
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.SystemUpdate
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -35,6 +36,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -47,23 +49,32 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import com.bondhu.assistant.R
 import com.bondhu.assistant.accessibility.BondhuAccessibilityService
 import com.bondhu.assistant.core.BondhuEngine
+import com.bondhu.assistant.core.HealthIssueType
+import com.bondhu.assistant.core.ServiceHealthChecker
 import com.bondhu.assistant.model.EmergencyContact
 import com.bondhu.assistant.model.LanguagePref
 import com.bondhu.assistant.model.ListeningMode
 import com.bondhu.assistant.notifications.BondhuNotificationListener
+import com.bondhu.assistant.security.BackupManager
 import com.bondhu.assistant.security.BiometricHelper
 import com.bondhu.assistant.ui.theme.BondhuColors
 import com.bondhu.assistant.update.BondhuUpdater
 import com.bondhu.assistant.update.UpdateCheckResult
 import com.bondhu.assistant.update.UpdateInfo
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 
 @Composable
@@ -81,10 +92,113 @@ internal fun GeneralSettingsTab(
     var autoFollowUp by remember { mutableStateOf(engine.prefs.autoListenFollowUp) }
     var autoAnnounce by remember { mutableStateOf(engine.prefs.autoAnnounceMessages) }
     var useGroqWhisper by remember { mutableStateOf(engine.prefs.useGroqWhisper) }
+    var voiceDebugLog by remember { mutableStateOf(engine.prefs.voiceDebugLogging) }
     var biometricEnabled by remember { mutableStateOf(engine.prefs.biometricEnabled) }
     var emergencyName by remember { mutableStateOf(engine.prefs.emergencyContactName) }
     var emergencyPhone by remember { mutableStateOf(engine.prefs.emergencyContactPhone) }
     var savedMsg by remember { mutableStateOf("") }
+
+    // Samsung One UI silent-kill health check (refreshes every ON_RESUME!)
+    val healthOwner = LocalLifecycleOwner.current
+    var health by remember { mutableStateOf(ServiceHealthChecker.check(context)) }
+    DisposableEffect(healthOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                health = ServiceHealthChecker.check(context)
+            }
+        }
+        healthOwner.lifecycle.addObserver(observer)
+        onDispose { healthOwner.lifecycle.removeObserver(observer) }
+    }
+
+    if (health.issues.isNotEmpty()) {
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(
+                containerColor = if (health.hasCriticalKill) BondhuColors.HelpCoralSoft else BondhuColors.WarmPeach
+            )
+        ) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    "⚠ ${stringResource(R.string.sec_health_warning)}",
+                    fontWeight = FontWeight.Bold,
+                    color = if (health.hasCriticalKill) BondhuColors.HelpCoral else BondhuColors.MarigoldDark
+                )
+                if (HealthIssueType.ACCESSIBILITY_KILLED_BY_OS in health.issues) {
+                    Text(stringResource(R.string.health_a11y_killed), style = MaterialTheme.typography.bodySmall)
+                    OutlinedButton(
+                        onClick = { context.startActivity(Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)) },
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text(stringResource(R.string.health_fix_a11y)) }
+                }
+                if (HealthIssueType.NOTIF_LISTENER_KILLED_BY_OS in health.issues) {
+                    Text(stringResource(R.string.health_notif_killed), style = MaterialTheme.typography.bodySmall)
+                    OutlinedButton(
+                        onClick = { context.startActivity(Intent("android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS")) },
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text(stringResource(R.string.health_fix_notif)) }
+                }
+                if (HealthIssueType.BATTERY_RESTRICTED in health.issues) {
+                    Text(stringResource(R.string.health_battery_restricted), style = MaterialTheme.typography.bodySmall)
+                    OutlinedButton(
+                        onClick = { ServiceHealthChecker.openBatterySettings(context) },
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text(stringResource(R.string.health_fix_battery)) }
+                }
+            }
+        }
+    }
+
+    // Encrypted Backup & Restore state
+    var backupPass by remember { mutableStateOf("") }
+    var backupStatus by remember { mutableStateOf("") }
+    var showBackupDialog by remember { mutableStateOf<String?>(null) } // "EXPORT" or "IMPORT"
+
+    val exportBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/octet-stream")
+    ) { uri ->
+        if (uri == null || backupPass.length < 4) return@rememberLauncherForActivityResult
+        scope.launch {
+            runCatching {
+                val (payload, summary) = withContext(Dispatchers.IO) {
+                    BackupManager.buildEncryptedBackup(engine.prefs, engine.vaultStore, engine.logsStore, backupPass)
+                }
+                withContext(Dispatchers.IO) {
+                    context.contentResolver.openOutputStream(uri)?.use { it.write(payload.toByteArray(Charsets.UTF_8)) }
+                        ?: error("Could not open backup destination.")
+                }
+                summary
+            }.onSuccess { s ->
+                backupStatus = "Backup saved ✓ (${s.apiKeyCount} keys, ${s.vaultEntries} vault, ${s.cards} cards, ${s.emergencyContacts} contacts, ${s.bills} bills, ${s.reminders} reminders)"
+                backupPass = ""
+            }.onFailure { err ->
+                backupStatus = "Export failed: ${err.message}"
+            }
+        }
+    }
+
+    val importBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri == null || backupPass.length < 4) return@rememberLauncherForActivityResult
+        scope.launch {
+            runCatching {
+                val text = withContext(Dispatchers.IO) {
+                    context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+                        ?: error("Could not read selected backup file.")
+                }
+                withContext(Dispatchers.IO) {
+                    BackupManager.restoreFromEncryptedBackup(context, engine.prefs, engine.vaultStore, engine.logsStore, text, backupPass)
+                }
+            }.onSuccess { s ->
+                backupStatus = "Restored ✓ (${s.apiKeyCount} keys, ${s.vaultEntries} vault, ${s.cards} cards, ${s.emergencyContacts} contacts, ${s.bills} bills, ${s.reminders} reminders)"
+                backupPass = ""
+                onSettingsChanged()
+            }.onFailure { err ->
+                backupStatus = "Restore failed (wrong passphrase or file?): ${err.javaClass.simpleName}"
+            }
+        }
+    }
 
     var updateUrl by remember { mutableStateOf(engine.prefs.updateManifestUrl) }
     var updateStatus by remember { mutableStateOf("") }
@@ -93,7 +207,7 @@ internal fun GeneralSettingsTab(
     var isDownloading by remember { mutableStateOf(false) }
     var downloadedApk by remember { mutableStateOf<File?>(null) }
 
-    SectionCard("Language (Bengali / English / Banglish)") {
+    SectionCard(stringResource(R.string.sec_language)) {
         LanguagePref.entries.forEach { option ->
             FilterChip(
                 selected = lang == option,
@@ -133,9 +247,97 @@ internal fun GeneralSettingsTab(
                 colors = SwitchDefaults.colors(checkedTrackColor = BondhuColors.CalmTeal)
             )
         }
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(stringResource(R.string.voice_debug_title), style = MaterialTheme.typography.titleMedium)
+                Text(
+                    stringResource(R.string.voice_debug_subtitle),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = BondhuColors.MutedInk
+                )
+            }
+            Switch(
+                checked = voiceDebugLog,
+                onCheckedChange = {
+                    voiceDebugLog = it
+                    engine.prefs.voiceDebugLogging = it
+                },
+                colors = SwitchDefaults.colors(checkedTrackColor = BondhuColors.CalmTeal)
+            )
+        }
     }
 
-    SectionCard("Smart Hybrid Listening Pace") {
+    SectionCard(stringResource(R.string.sec_backup)) {
+        Text(
+            stringResource(R.string.backup_desc),
+            style = MaterialTheme.typography.labelMedium,
+            color = BondhuColors.MutedInk
+        )
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(
+                onClick = { showBackupDialog = "EXPORT" },
+                modifier = Modifier.weight(1f)
+            ) { Text(stringResource(R.string.backup_export_btn), maxLines = 1) }
+            OutlinedButton(
+                onClick = { showBackupDialog = "IMPORT" },
+                modifier = Modifier.weight(1f)
+            ) { Text(stringResource(R.string.backup_import_btn), maxLines = 1) }
+        }
+        if (backupStatus.isNotBlank()) {
+            Text(
+                backupStatus,
+                style = MaterialTheme.typography.labelMedium,
+                color = if (backupStatus.contains("✓")) BondhuColors.LeafGreen else BondhuColors.HelpCoral
+            )
+        }
+    }
+
+    showBackupDialog?.let { modeType ->
+        AlertDialog(
+            onDismissRequest = { showBackupDialog = null },
+            title = {
+                Text(
+                    stringResource(
+                        if (modeType == "EXPORT") R.string.backup_export_btn else R.string.backup_import_btn
+                    )
+                )
+            },
+            text = {
+                OutlinedTextField(
+                    value = backupPass,
+                    onValueChange = { backupPass = it },
+                    label = { Text(stringResource(R.string.backup_pass_label)) },
+                    visualTransformation = PasswordVisualTransformation(),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                Button(
+                    enabled = backupPass.length >= 4,
+                    onClick = {
+                        showBackupDialog = null
+                        if (modeType == "EXPORT") {
+                            exportBackupLauncher.launch("bondhu-backup.bondhu")
+                        } else {
+                            importBackupLauncher.launch(arrayOf("*/*"))
+                        }
+                    }
+                ) { Text(stringResource(if (modeType == "EXPORT") R.string.action_save else R.string.action_yes)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showBackupDialog = null }) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+            }
+        )
+    }
+
+    SectionCard(stringResource(R.string.sec_listening_pace)) {
         ListeningMode.entries.forEach { option ->
             Card(
                 modifier = Modifier
@@ -167,7 +369,7 @@ internal fun GeneralSettingsTab(
         }
     }
 
-    SectionCard("Voice & Privacy") {
+    SectionCard(stringResource(R.string.sec_voice_privacy)) {
         Text("Speaking speed: ${"%.2f".format(speed)}×", style = MaterialTheme.typography.bodyMedium)
         Slider(
             value = speed,
@@ -231,7 +433,7 @@ internal fun GeneralSettingsTab(
         )
     }
 
-    SectionCard("App Updates (In-App)") {
+    SectionCard(stringResource(R.string.sec_app_updates)) {
         val currentName = remember { BondhuUpdater.installedVersionName(context) }
         val currentCode = remember { BondhuUpdater.installedVersionCode(context) }
         Text(
@@ -276,7 +478,7 @@ internal fun GeneralSettingsTab(
             ) {
                 Icon(Icons.Rounded.SystemUpdate, contentDescription = null)
                 Spacer(modifier = Modifier.width(6.dp))
-                Text("Check Update")
+                Text(stringResource(R.string.btn_check_update))
             }
         }
         val upd = availableUpdate
@@ -295,7 +497,7 @@ internal fun GeneralSettingsTab(
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = BondhuColors.LeafGreen)
                 ) {
-                    Text("Install Update Now")
+                    Text(stringResource(R.string.btn_install_update))
                 }
             } else {
                 Button(
@@ -328,7 +530,7 @@ internal fun GeneralSettingsTab(
         }
     }
 
-    SectionCard("Calls, Messages & Auto-Tap Helper") {
+    SectionCard(stringResource(R.string.sec_helpers)) {
         val lifecycleOwner = LocalLifecycleOwner.current
         var notifOn by remember { mutableStateOf(BondhuNotificationListener.isEnabled(context)) }
         var helperOn by remember { mutableStateOf(BondhuAccessibilityService.isEnabled(context)) }
@@ -390,7 +592,7 @@ internal fun GeneralSettingsTab(
         )
     }
 
-    SectionCard("Emergency Contacts (Priority Order)") {
+    SectionCard(stringResource(R.string.sec_emergency)) {
         var emergencyList by remember {
             mutableStateOf(
                 engine.vaultStore.loadEmergencyContacts(
@@ -493,7 +695,7 @@ internal fun GeneralSettingsTab(
         ) {
             Icon(Icons.Rounded.Contacts, contentDescription = null)
             Spacer(modifier = Modifier.width(8.dp))
-            Text("Pick From Phone Contacts")
+            Text(stringResource(R.string.btn_pick_contact))
         }
 
         OutlinedTextField(
@@ -531,7 +733,7 @@ internal fun GeneralSettingsTab(
             },
             colors = ButtonDefaults.buttonColors(containerColor = BondhuColors.LeafGreen)
         ) {
-            Text("Add Contact Manually")
+            Text(stringResource(R.string.btn_add_contact))
         }
         if (savedMsg.isNotBlank()) Text(savedMsg, color = BondhuColors.LeafGreen)
     }

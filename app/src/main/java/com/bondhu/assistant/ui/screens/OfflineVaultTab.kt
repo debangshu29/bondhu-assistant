@@ -67,7 +67,7 @@ internal fun OfflineVaultTab(engine: BondhuEngine) {
         }
     }
 
-    SectionCard("Saved Cards (Max 2 • Encrypted Offline)") {
+    SectionCard(stringResource(R.string.sec_saved_cards)) {
         Text(
             "Only used after you confirm 'Yes' on verified apps. Physical ATM PIN is never stored.",
             style = MaterialTheme.typography.labelMedium,
@@ -157,7 +157,7 @@ internal fun OfflineVaultTab(engine: BondhuEngine) {
                         engine.vaultStore.saveCards(updated)
                         showAddCard = false
                     }
-                }) { Text("Save Card Offline") }
+                }) { Text(stringResource(R.string.btn_save_card_offline)) }
             },
             dismissButton = { TextButton(onClick = { showAddCard = false }) { Text(stringResource(R.string.action_cancel)) } }
         )
@@ -170,7 +170,7 @@ internal fun OfflineVaultTab(engine: BondhuEngine) {
     ) {
         Icon(Icons.Rounded.Add, contentDescription = null)
         Spacer(modifier = Modifier.width(6.dp))
-        Text("Add Vault Item (Name / Phone / Address / ID)")
+        Text(stringResource(R.string.btn_add_vault_item))
     }
 
     entries.forEach { entry ->

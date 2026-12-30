@@ -73,7 +73,7 @@ class VaultStore(context: Context) {
         }
     }
 
-    private fun saveEntries(entries: List<VaultEntry>) {
+    internal fun saveEntries(entries: List<VaultEntry>) {
         val arr = JSONArray()
         entries.forEach { entry ->
             arr.put(

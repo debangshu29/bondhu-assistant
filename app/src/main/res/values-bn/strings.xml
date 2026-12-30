@@ -19,6 +19,10 @@
     <string name="action_copy_all">সব কপি করুন</string>
     <string name="action_share">শেয়ার করুন</string>
     <string name="action_refresh">রিফ্রেশ</string>
+    <string name="action_delete">মুছুন</string>
+    <string name="action_add">যোগ করুন</string>
+    <string name="action_test">টেস্ট</string>
+    <string name="action_test_all">সব টেস্ট</string>
 
     <!-- Home screen -->
     <string name="home_brand_title">বন্ধু • Bondhu</string>
@@ -40,7 +44,7 @@
     <string name="home_floating_title">ভাসমান বন্ধু</string>
     <string name="home_floating_subtitle">সব অ্যাপে বন্ধু আইকন দেখান</string>
 
-    <!-- Family Setup -->
+    <!-- Family Setup Shell & PIN -->
     <string name="family_setup_title">ফ্যামিলি সেটআপ</string>
     <string name="tab_general">সাধারণ</string>
     <string name="tab_bills">বিল</string>
@@ -60,4 +64,51 @@
     <string name="pin_err_short">কমপক্ষে ৪ সংখ্যার PIN দিন।</string>
     <string name="pin_err_wrong">ভুল PIN। আবার চেষ্টা করুন।</string>
     <string name="vault_warning_title">ভল্ট সতর্কবার্তা</string>
+
+    <!-- General Settings Sections -->
+    <string name="sec_language">ভাষা (বাংলা / English / Banglish)</string>
+    <string name="sec_listening_pace">শোনার গতি (Smart Hybrid Pace)</string>
+    <string name="sec_voice_privacy">ভয়েস ও প্রাইভেসি</string>
+    <string name="sec_app_updates">অ্যাপ আপডেট (In-App)</string>
+    <string name="sec_helpers">কল, মেসেজ ও Auto-Tap Helper</string>
+    <string name="sec_emergency">জরুরি কন্টাক্ট (অগ্রাধিকার ক্রম)</string>
+    <string name="sec_backup">এনক্রিপ্টেড ব্যাকআপ ও রিস্টোর</string>
+    <string name="sec_health_warning">ব্যাকগ্রাউন্ড সার্ভিস সতর্কবার্তা</string>
+    <string name="health_a11y_killed">Auto-Tap Helper চালু দেখালেও Android এটি বন্ধ করে দিয়েছে। আবার চালু করতে ট্যাপ করুন।</string>
+    <string name="health_notif_killed">Message Reader চালু দেখালেও Android এটি বন্ধ করে দিয়েছে। আবার চালু করতে ট্যাপ করুন।</string>
+    <string name="health_battery_restricted">Samsung/Android ব্যাটারি সেভিং বন্ধুকে বন্ধ করতে পারে। Battery "Unrestricted" করুন।</string>
+    <string name="health_fix_battery">Unrestricted Battery চালু করুন</string>
+    <string name="health_fix_a11y">Auto-Tap Helper ঠিক করুন</string>
+    <string name="health_fix_notif">Message Reader ঠিক করুন</string>
+    <string name="backup_desc">সব API key, ভল্ট, কার্ড, কন্টাক্ট, বিল, রিমাইন্ডার ও সেটিংস পাসওয়ার্ড-সুরক্ষিত .bondhu ফাইলে সেভ করে।</string>
+    <string name="backup_export_btn">ব্যাকআপ এক্সপোর্ট করুন</string>
+    <string name="backup_import_btn">ব্যাকআপ থেকে রিস্টোর করুন</string>
+    <string name="backup_pass_label">ব্যাকআপ পাসওয়ার্ড (কমপক্ষে ৪ অক্ষর)</string>
+    <string name="voice_debug_title">ভয়েস ডায়াগনস্টিক লগ</string>
+    <string name="voice_debug_subtitle">বাংলা Whisper শোনা ও ঠিক করা লেখা হিস্ট্রিতে দেখায়।</string>
+    <string name="btn_check_update">আপডেট চেক করুন</string>
+    <string name="btn_install_update">এখনই ইনস্টল করুন</string>
+    <string name="btn_pick_contact">ফোন কন্টাক্ট থেকে নিন</string>
+    <string name="btn_add_contact">নিজে কন্টাক্ট যোগ করুন</string>
+
+    <!-- Free AI, Vault, History, Audit -->
+    <string name="btn_add_key">Key যোগ করুন</string>
+    <string name="btn_reset_counter">কাউন্টার রিসেট</string>
+    <string name="sec_saved_cards">সেভ করা কার্ড (সর্বোচ্চ ২টি • অফলাইন)</string>
+    <string name="btn_add_vault_item">ভল্ট তথ্য যোগ করুন (নাম / ফোন / ঠিকানা / ID)</string>
+    <string name="btn_save_card_offline">কার্ড অফলাইনে সেভ করুন</string>
+    <string name="history_empty">এখনো কিছু রেকর্ড হয়নি।</string>
+    <string name="audit_empty">এখনো কোনো ডেটা অনলাইনে যায়নি। ✨</string>
+
+    <!-- Bills, Messages, Reminders, Learning -->
+    <string name="bills_title">বাড়ির বিল ও রিমাইন্ডার</string>
+    <string name="bills_add_btn">+ বিল যোগ</string>
+    <string name="messages_title">মেসেজ ও স্ক্যাম চেক</string>
+    <string name="messages_read_all">নতুন মেসেজ পড়ে শোনাও</string>
+    <string name="messages_empty">এখনো কোনো মেসেজ আসেনি।</string>
+    <string name="reminders_title">রিমাইন্ডার</string>
+    <string name="reminders_add_btn">রিমাইন্ডার যোগ</string>
+    <string name="reminders_empty">এখনো কোনো রিমাইন্ডার নেই। ওষুধ বা কাজের রিমাইন্ডার যোগ করুন!</string>
+    <string name="learning_title">ধাপে ধাপে শিখুন</string>
+    <string name="learning_read_aloud">পড়ে শোনাও</string>
 </resources>

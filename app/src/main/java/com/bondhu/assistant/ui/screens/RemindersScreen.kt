@@ -40,8 +40,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.bondhu.assistant.R
 import com.bondhu.assistant.model.ReminderItem
 import com.bondhu.assistant.ui.theme.BondhuColors
 import java.text.SimpleDateFormat
@@ -82,7 +84,7 @@ fun RemindersScreen(
                     Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = BondhuColors.Ink)
                 }
                 Spacer(modifier = Modifier.width(6.dp))
-                Text("Reminders • রিমাইন্ডার", style = MaterialTheme.typography.headlineSmall, color = BondhuColors.Ink)
+                Text(stringResource(R.string.reminders_title), style = MaterialTheme.typography.headlineSmall, color = BondhuColors.Ink)
             }
             Text(
                 text = "Stored strictly on this phone — never sent online.",

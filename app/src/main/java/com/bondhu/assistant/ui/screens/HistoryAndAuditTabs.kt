@@ -84,7 +84,7 @@ internal fun ActivityHistoryTab(engine: BondhuEngine) {
     }
 
     if (items.isEmpty()) {
-        Text("Nothing logged yet.", color = BondhuColors.MutedInk)
+        Text(stringResource(R.string.history_empty), color = BondhuColors.MutedInk)
     } else {
         SelectionContainer {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -163,7 +163,7 @@ internal fun OnlineAuditTab(engine: BondhuEngine) {
     }
 
     if (items.isEmpty()) {
-        Text("Zero data has been sent online yet. ✨", color = BondhuColors.LeafGreen)
+        Text(stringResource(R.string.audit_empty), color = BondhuColors.LeafGreen)
     } else {
         SelectionContainer {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
