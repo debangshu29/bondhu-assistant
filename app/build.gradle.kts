@@ -12,8 +12,8 @@ android {
         applicationId = "com.bondhu.assistant"
         minSdk = 26
         targetSdk = 35
-        versionCode = 31
-        versionName = "2.4.1-no-loop-brain"
+        versionCode = 32
+        versionName = "2.5.0-rock-solid"
 
         vectorDrawables {
             useSupportLibrary = true

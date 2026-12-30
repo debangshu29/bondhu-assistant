@@ -18,9 +18,11 @@ sealed class VisionAction {
     data class Scroll(val direction: String) : VisionAction()
     data object Back : VisionAction()
     data object Home : VisionAction()
+    data class Wait(val seconds: Int) : VisionAction()
     data class AskUser(val question: String) : VisionAction()
     data class Done(val summary: String) : VisionAction()
     data class RefuseBoundary(val reason: String) : VisionAction()
+    data class RetryParse(val rawPreview: String) : VisionAction()
 }
 
 /**
@@ -61,11 +63,14 @@ object VisionAgentProtocol {
 
     fun isRiskyLabel(label: String): Boolean {
         val low = label.lowercase()
+        // NEVER block food/shopping filters like "Pure Veg", "Veg Only", "Clear Filter", etc.!
+        if (low.contains("veg") || low.contains("filter") || low.contains("sort")) return false
         return listOf(
             "place order", "place your order", "pay now", "pay ₹", "confirm booking",
             "book bike", "book auto", "book cab", "book ride", "confirm ride",
-            "buy now", "complete payment", "delete", "remove", "uninstall",
-            "send money", "confirm & pay", "submit"
+            "buy now", "complete payment", "delete account", "remove account",
+            "remove card", "remove address", "uninstall",
+            "send money", "confirm & pay", "submit application", "submit form"
         ).any { low.contains(it) }
     }
 
@@ -87,6 +92,7 @@ object VisionAgentProtocol {
         - TYPE_SEARCH|<#number>|<query>           (taps fake search bars automatically, waits, types & submits Search!)
         - TYPE|<#number>|<text>                   (type without submitting — e.g. Rapido/Uber drop location autocomplete!)
         - SCROLL|down   (or up, left, right)
+        - WAIT|2                                  (wait 1–4 seconds for splash screen or loading skeletons — NEVER tap 500,500 to wait!)
         - BACK
         - HOME
         - ASK_USER|<short warm Bengali/English question>  (mic auto-opens!)
@@ -129,6 +135,9 @@ object VisionAgentProtocol {
             • If the user answered "Yes" / "হ্যাঁ" / "OK" / "Add it" to a card/option you JUST offered, IMMEDIATELY EXECUTE the next action (`TAP_MARK` on that item / `Add` / open Cart / continue)! NEVER ask the same question again!
             • If the user said "show me what items exist first" / "আগে দেখান কী আইটেম আছে" / "show more" / "no", DO NOT repeat the same single item — `SCROLL|down` or search a broader category (e.g. momo / roll / meals under ₹100!) so they can actually see MORE options!
             • If the user's Bengali speech has minor typos (e.g., "এক শ্রাকার মদ্দে" = "under ₹100", "পেট বর্গে" = "filling meal"), infer the real everyday meaning smartly!
+        21. SEARCH IN ENGLISH & USE WAIT FOR LOADING:
+            • Even if the user spoke Bengali, ALWAYS pass clean **English** search keywords to `TYPE_SEARCH` / `TYPE` inside Indian apps (e.g., `sugar` not `চিনি`, `atta` not `আটা`, `refined oil` not `রিফাইন`, `chicken shawarma`, `momo`, `cake`, `laptop`)!
+            • If the screen shows a splash screen or gray loading skeletons, output `ACTION:WAIT|2` (or `WAIT|3`) — NEVER tap `(500, 500)` just to wait!
     """.trimIndent()
 
     /** Generic anti-loop detector (zero hardcoded names!): catches AI re-asking the same question after a user reply. */
@@ -156,50 +165,65 @@ object VisionAgentProtocol {
         } else {
             noteRaw.take(200)
         }
-        val actionLine = lines.firstOrNull { it.startsWith("ACTION:", ignoreCase = true) }
+        val explicitActionLine = lines.firstOrNull { it.startsWith("ACTION:", ignoreCase = true) }
             ?.substringAfter(":")?.trim()
-            ?: lines.lastOrNull().orEmpty()
+        val actionLine = explicitActionLine ?: lines.firstOrNull { l ->
+            val u = l.uppercase()
+            listOf("OPEN_APP|", "TAP_MARK|", "TAP_XY|", "TYPE_SEARCH|", "TYPE|", "SCROLL|", "WAIT|", "ASK_USER|", "DONE|", "REFUSE|")
+                .any { u.startsWith(it) } || u == "BACK" || u == "HOME"
+        }.orEmpty()
+        if (actionLine.isBlank()) {
+            // Malformed / truncated model response (e.g. "PLAN: [✓] Open Zomato [" or "REF") -> retry silently!
+            return VisionDecision(reflect, plan, note, VisionAction.RetryParse(rawOutput.take(80)))
+        }
 
         val parts = actionLine.split("|")
         val cmd = parts.getOrNull(0)?.trim()?.uppercase().orEmpty()
         val action = when (cmd) {
             "OPEN_APP" -> {
                 val app = parts.drop(1).joinToString("|").trim()
-                if (app.isNotBlank()) VisionAction.OpenApp(app) else VisionAction.AskUser("কোন অ্যাপটি খুলব?")
+                if (app.isNotBlank()) VisionAction.OpenApp(app) else VisionAction.RetryParse(actionLine)
             }
             "TAP_MARK" -> {
                 val mark = parts.getOrNull(1)?.filter { it.isDigit() }?.toIntOrNull()
                 val reason = parts.drop(2).joinToString("|").trim().ifBlank { "button" }
-                if (mark != null && mark > 0) VisionAction.TapMark(mark, reason) else VisionAction.AskUser("কোন বাটনে ট্যাপ করব?")
+                if (mark != null && mark > 0) VisionAction.TapMark(mark, reason) else VisionAction.RetryParse(actionLine)
             }
             "TAP_XY" -> {
                 val x = parts.getOrNull(1)?.filter { it.isDigit() }?.toIntOrNull()
                 val y = parts.getOrNull(2)?.filter { it.isDigit() }?.toIntOrNull()
                 val reason = parts.drop(3).joinToString("|").trim().ifBlank { "icon" }
                 if (x != null && y != null) VisionAction.TapXY(x.coerceIn(0, 1000), y.coerceIn(0, 1000), reason)
-                else VisionAction.AskUser("বোঝা যায়নি — আবার বলবেন?")
+                else VisionAction.RetryParse(actionLine)
             }
             "TYPE_SEARCH" -> {
                 val mark = parts.getOrNull(1)?.filter { it.isDigit() }?.toIntOrNull() ?: 0
                 val text = parts.drop(2).joinToString("|").trim()
                 if (text.isNotBlank()) VisionAction.TypeMark(mark, text, submit = true)
-                else VisionAction.AskUser("কী লিখে সার্চ করব?")
+                else VisionAction.RetryParse(actionLine)
             }
             "TYPE" -> {
                 val mark = parts.getOrNull(1)?.filter { it.isDigit() }?.toIntOrNull() ?: 0
                 val text = parts.drop(2).joinToString("|").trim()
                 if (text.isNotBlank()) VisionAction.TypeMark(mark, text, submit = false)
-                else VisionAction.AskUser("কী লিখব?")
+                else VisionAction.RetryParse(actionLine)
             }
             "SCROLL" -> VisionAction.Scroll(parts.getOrNull(1)?.trim()?.lowercase().orEmpty().ifBlank { "down" })
+            "WAIT" -> VisionAction.Wait((parts.getOrNull(1)?.filter { it.isDigit() }?.toIntOrNull() ?: 2).coerceIn(1, 4))
             "BACK" -> VisionAction.Back
             "HOME" -> VisionAction.Home
-            "ASK_USER" -> VisionAction.AskUser(parts.drop(1).joinToString("|").trim().ifBlank { "এরপর কী করব?" })
-            "DONE" -> VisionAction.Done(parts.drop(1).joinToString("|").trim().ifBlank { "কাজটি হয়ে গেছে!" })
+            "ASK_USER" -> {
+                val q = parts.drop(1).joinToString("|").trim()
+                if (q.length >= 3) VisionAction.AskUser(q) else VisionAction.RetryParse(actionLine)
+            }
+            "DONE" -> {
+                val s = parts.drop(1).joinToString("|").trim()
+                if (s.length >= 2) VisionAction.Done(s) else VisionAction.RetryParse(actionLine)
+            }
             "REFUSE" -> VisionAction.RefuseBoundary(
                 parts.drop(1).joinToString("|").trim().ifBlank { "Banking and UPI apps are outside my safety boundary." }
             )
-            else -> VisionAction.AskUser(actionLine.ifBlank { "পরের ধাপে কী করব বলুন?" })
+            else -> VisionAction.RetryParse(actionLine.take(80))
         }
         return VisionDecision(reflection = reflect, checklist = plan, note = note, action = action)
     }

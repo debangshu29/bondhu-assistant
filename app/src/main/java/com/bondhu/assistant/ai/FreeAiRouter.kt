@@ -194,6 +194,20 @@ class FreeAiRouter(
                         userMessage = sanitized.sanitizedText
                     )
                     if (replyText != null) {
+                        val hasValidAction = replyText.contains("ACTION:", ignoreCase = true) ||
+                            listOf("OPEN_APP|", "TAP_MARK|", "TAP_XY|", "TYPE_SEARCH|", "TYPE|", "SCROLL|", "WAIT|", "ASK_USER|", "DONE|", "REFUSE|")
+                                .any { replyText.contains(it, ignoreCase = true) }
+                        if (!hasValidAction) {
+                            // Truncated or garbled Vision output (e.g. "PLAN: [✓] Open Zomato [" or "REF") -> skip to next model!
+                            logsStore.logNetworkAudit(
+                                provider = "${cfg.type.displayName} Vision (Key #${kIdx + 1})",
+                                model = modelName,
+                                sanitizedPayload = "[TRUNCATED_NO_ACTION] ${replyText.take(120)}",
+                                redactionCount = sanitized.redactionCount,
+                                status = "RETRY_MODEL"
+                            )
+                            continue
+                        }
                         usageTracker.recordChatCall(cfg.type.id)
                         logsStore.logNetworkAudit(
                             provider = "${cfg.type.displayName} Autopilot (Key #${kIdx + 1})",
@@ -267,6 +281,20 @@ class FreeAiRouter(
                         callOpenRouterVision(activeKey, modelName, systemPrompt, sanitized.sanitizedText, jpegBase64)
                     }
                     if (replyText != null) {
+                        val hasValidAction = replyText.contains("ACTION:", ignoreCase = true) ||
+                            listOf("OPEN_APP|", "TAP_MARK|", "TAP_XY|", "TYPE_SEARCH|", "TYPE|", "SCROLL|", "WAIT|", "ASK_USER|", "DONE|", "REFUSE|")
+                                .any { replyText.contains(it, ignoreCase = true) }
+                        if (!hasValidAction) {
+                            // Truncated or garbled Vision output (e.g. "PLAN: [✓] Open Zomato [" or "REF") -> skip to next model!
+                            logsStore.logNetworkAudit(
+                                provider = "${cfg.type.displayName} Vision (Key #${kIdx + 1})",
+                                model = modelName,
+                                sanitizedPayload = "[TRUNCATED_NO_ACTION] ${replyText.take(120)}",
+                                redactionCount = sanitized.redactionCount,
+                                status = "RETRY_MODEL"
+                            )
+                            continue
+                        }
                         usageTracker.recordChatCall(cfg.type.id)
                         logsStore.logNetworkAudit(
                             provider = "${cfg.type.displayName} Vision (Key #${kIdx + 1})",
@@ -322,7 +350,7 @@ class FreeAiRouter(
                     "generationConfig",
                     JSONObject()
                         .put("temperature", 0.2)
-                        .put("maxOutputTokens", 520)
+                        .put("maxOutputTokens", 700)
                 )
             }
             val (response, code) = postJson(url, body.toString(), emptyMap())
@@ -359,7 +387,7 @@ class FreeAiRouter(
             val body = JSONObject().apply {
                 put("model", model)
                 put("temperature", 0.2)
-                put("max_tokens", 520)
+                put("max_tokens", 700)
                 put(
                     "messages",
                     JSONArray()

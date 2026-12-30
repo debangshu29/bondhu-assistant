@@ -771,4 +771,29 @@ class OfflineIntentAndPhoneticTest {
         )
         assertTrue(VisionAgentProtocol.buildVisionSystemPrompt().contains("NEVER REPEAT A QUESTION AFTER USER REPLIES"))
     }
+
+    @Test
+    fun v250FiltersAllowedTruncatedOutputsRetryAndWaitClamped() {
+        // Food/shopping filters MUST NEVER trigger risky pause!
+        assertTrue(!VisionAgentProtocol.isRiskyLabel("Pure Veg"))
+        assertTrue(!VisionAgentProtocol.isRiskyLabel("Pure Veg Pure Veg"))
+        assertTrue(!VisionAgentProtocol.isRiskyLabel("Remove Pure Veg filter"))
+        assertTrue(!VisionAgentProtocol.isRiskyLabel("Remove item from cart"))
+        // Real destructive/financial actions MUST stay guarded!
+        assertTrue(VisionAgentProtocol.isRiskyLabel("Delete account"))
+        assertTrue(VisionAgentProtocol.isRiskyLabel("Remove card"))
+        assertTrue(VisionAgentProtocol.isRiskyLabel("Place Order"))
+        assertTrue(VisionAgentProtocol.isRiskyLabel("Pay ₹349"))
+
+        // Truncated/malformed AI output from real phone log MUST become RetryParse, NEVER AskUser!
+        assertTrue(VisionAgentProtocol.parseDecision("PLAN: [✓] Open Zomato [").action is VisionAction.RetryParse)
+        assertTrue(VisionAgentProtocol.parseDecision("PLAN: [✓] Open JioMart [").action is VisionAction.RetryParse)
+        assertTrue(VisionAgentProtocol.parseDecision("REF").action is VisionAction.RetryParse)
+        assertTrue(VisionAgentProtocol.parseDecision("ACTION:TAP_MARK|").action is VisionAction.RetryParse)
+
+        // Real WAIT action safely clamped to 1..4s
+        assertEquals(VisionAction.Wait(2), VisionAgentProtocol.parseDecision("ACTION:WAIT|2").action)
+        assertEquals(VisionAction.Wait(4), VisionAgentProtocol.parseDecision("ACTION:WAIT|99").action)
+        assertTrue(VisionAgentProtocol.buildVisionSystemPrompt().contains("SEARCH IN ENGLISH"))
+    }
 }

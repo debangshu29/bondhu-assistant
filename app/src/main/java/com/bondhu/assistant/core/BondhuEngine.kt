@@ -669,6 +669,7 @@ class BondhuEngine(private val appContext: Context) {
             val sysPrompt = VisionAgentProtocol.buildVisionSystemPrompt()
             var lastFingerprint = ""
             var stuckCount = 0
+            var parseRetries = 0
             var lastActionDesc = if (resume && autopilotLastUserReply.isNotBlank()) {
                 "RESUMED AFTER USER REPLY -> Bondhu previously asked: \"${autopilotLastAskedQuestion.take(160)}\" | User answered: \"${autopilotLastUserReply.take(120)}\" (DO NOT repeat that question — ACT on the user's answer NOW!)"
             } else {
@@ -811,18 +812,11 @@ class BondhuEngine(private val appContext: Context) {
                         val el = svc.getElementByIndex(act.mark)
                         val label = el?.label.orEmpty().ifBlank { act.reason }
                         if (VisionAgentProtocol.isRiskyLabel(label) || VisionAgentProtocol.isRiskyLabel(act.reason)) {
-                            val goalAllowsRemove = listOf("remove", "delete from cart", "take out", "সরাও", "রিমুভ", "বাদ দাও", "হটাও")
-                                .any { autopilotGoal.lowercase().contains(it) }
-                            val isCartRemoveOnly = (label.lowercase().contains("remove") || act.reason.lowercase().contains("remove") ||
-                                label.lowercase().contains("minus") || act.reason.lowercase().contains("minus")) &&
-                                !label.lowercase().contains("account") && !label.lowercase().contains("uninstall")
-                            if (!(goalAllowsRemove && isCartRemoveOnly)) {
-                                autopilotWaitingForAnswer = true
-                                _ui.update { it.copy(activeTaskSummary = "") }
-                                logsStore.logActivity("S$stepNum: Paused before risky '${label.take(40)}'", "SAFETY")
-                                respond("পরের বাটনটি হলো '${label.take(45)}' — আমি কি এগিয়ে যাব? Yes বা No বলুন।", openFollowUp = true)
-                                return@launch
-                            }
+                            autopilotWaitingForAnswer = true
+                            _ui.update { it.copy(activeTaskSummary = "") }
+                            logsStore.logActivity("S$stepNum: Paused before risky '${label.take(40)}'", "SAFETY")
+                            respond("পরের বাটনটি হলো '${label.take(45)}' — আমি কি এগিয়ে যাব? Yes বা No বলুন।", openFollowUp = true)
+                            return@launch
                         }
                         _ui.update { it.copy(state = BondhuState.IDLE) }
                         AutopilotTiming.pauseSafely(180L)
@@ -867,6 +861,23 @@ class BondhuEngine(private val appContext: Context) {
                         autopilotHistory.add("S$stepNum [$curPkg]: $lastActionDesc")
                         logsStore.logActivity("S$stepNum [$curPkg]: $lastActionDesc", "VISION")
                         AutopilotTiming.pauseSafely(1200L)
+                    }
+                    is VisionAction.Wait -> {
+                        lastActionDesc = "WAIT ${act.seconds}s (let screen finish loading)"
+                        logsStore.logActivity("S$stepNum [$curPkg]: WAIT ${act.seconds}s", "VISION")
+                        AutopilotTiming.pauseSafely(act.seconds * 1000L)
+                    }
+                    is VisionAction.RetryParse -> {
+                        parseRetries++
+                        logsStore.logActivity("S$stepNum: Retrying truncated AI output ($parseRetries/3)", "VISION")
+                        if (parseRetries >= 3) {
+                            autopilotWaitingForAnswer = true
+                            _ui.update { it.copy(activeTaskSummary = "") }
+                            respond("AI থেকে অসম্পূর্ণ উত্তর এসেছে — আবার চেষ্টা করব?", openFollowUp = true)
+                            return@launch
+                        }
+                        lastActionDesc = "PREVIOUS_OUTPUT_WAS_INVALID (\"${act.rawPreview}\"). Output ALL 4 lines ending with a valid ACTION: command!"
+                        AutopilotTiming.pauseSafely(350L)
                     }
                     VisionAction.Back -> {
                         svc.goBack()
