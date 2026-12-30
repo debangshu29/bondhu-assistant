@@ -136,7 +136,7 @@ object VisionAgentProtocol {
         - SEARCH IN ENGLISH & WAIT: Always type English queries into Indian apps ("sugar" not "চিনি", "atta", "chicken shawarma", "cake"). Use WAIT (2-3s) on splash/skeleton loading screens — never tap 500,500!
         - POPUPS & EXACT MATCH: Dismiss popups/ads/Skip first. Never pick a wrong model (iPhone 18 Pro != iPhone 16). Broad items ("cake", "pizza", "shawarma" without brand/flavour/size) -> search first, then ASK_USER with 2-3 real options!
         - DEEP COMPARE & COUPONS: Apply Sort/Filter first, scroll 2-4 screens, save candidates in "note", check Cart/View Coupons for real final price; for cross-app comparisons check 2-4 installed apps in NOTEBOOK then present winners via ASK_USER.
-        - NO LOOPS & LANGUAGE: Read LAST_ACTION/RECENT_STEPS carefully! After user says Yes/হ্যাঁ, ACT immediately (never repeat the same question!). If user asks to see more options, scroll/search broader. Follow USER_LANGUAGE_PREF ("en" -> English; otherwise warm simple Bengali). Pure general questions -> answer directly via DONE.
+        - NO LOOPS & MEMORY: Read CONVERSATION_MEMORY, RECENT_CANDIDATES_REMEMBERED, LAST_ACTION, and RECENT_STEPS carefully to resolve "it", "that", "second one", "same item", or "check another app"! After user says Yes/হ্যাঁ, ACT immediately (never repeat the same question!). If user asks to see more options, scroll/search broader. Follow USER_LANGUAGE_PREF ("en" -> English; otherwise warm simple Bengali). Pure general questions -> answer directly via DONE.
     """.trimIndent()
 
     /** Generic anti-loop detector (zero hardcoded names!): catches AI re-asking the same question after a user reply. */

@@ -12,6 +12,7 @@ import com.bondhu.assistant.actions.SmartSearchAssistant
 import com.bondhu.assistant.actions.VaultFormFiller
 import com.bondhu.assistant.core.AutopilotParser
 import com.bondhu.assistant.core.AutopilotStep
+import com.bondhu.assistant.core.ConversationMemory
 import com.bondhu.assistant.core.PhoneEnvironmentInspector
 import com.bondhu.assistant.core.PhoneEnvironmentSnapshot
 import com.bondhu.assistant.model.AiProviderConfig
@@ -892,5 +893,41 @@ class OfflineIntentAndPhoneticTest {
         assertTrue((BillAlarmScheduler.computeNextDueMillis(elecQ, now) ?: 0L) > now)
         assertEquals(null, BillAlarmScheduler.computeNextDueMillis(gas, now))
         assertEquals(null, BillAlarmScheduler.computeNextDueMillis(licOff, now))
+    }
+
+    @Test
+    fun v310ConversationMemoryScrubsExpiresAndResolvesFollowUps() {
+        val mem = ConversationMemory(maxTurns = 4, maxCandidates = 3, ttlMs = 30 * 60 * 1000L)
+        val t0 = 1_000_000L
+
+        // Secrets MUST be scrubbed before saving to RAM!
+        mem.recordUser("Call 9876543210 and check card 4242 4242 4242 1234", "ownly", t0)
+        mem.recordAssistant("Found Chicken Shawarma Fold ₹65", "ownly", t0 + 1000L)
+        mem.recordCandidate("[Ownly] Chicken Shawarma Fold ₹65", t0 + 1000L)
+        mem.recordUser("Compare it on Zomato", "ownly", t0 + 2000L)
+
+        val block = mem.buildContextBlock(t0 + 5000L)
+        assertTrue(block.contains("CONVERSATION_MEMORY"))
+        assertTrue(block.contains("Compare it on Zomato"))
+        assertTrue(block.contains("RECENT_CANDIDATES_REMEMBERED"))
+        assertTrue(block.contains("Chicken Shawarma Fold ₹65"))
+        assertTrue(!block.contains("9876543210"))
+        assertTrue(!block.contains("4242"))
+
+        // Max turns bounding keeps newest turns
+        mem.recordUser("Turn 4", "zomato", t0 + 3000L)
+        mem.recordUser("Turn 5", "zomato", t0 + 4000L)
+        assertEquals(4, mem.turnCount(t0 + 5000L))
+
+        // Auto-expiry after 30 minutes drops stale turns & candidates cleanly
+        val after31Min = t0 + (31 * 60 * 1000L)
+        assertEquals("", mem.buildContextBlock(after31Min))
+        assertEquals(0, mem.turnCount(after31Min))
+
+        // Explicit clear wipes everything immediately
+        mem.recordUser("hello", "", t0)
+        mem.clear()
+        assertEquals("", mem.buildContextBlock(t0))
+        assertTrue(VisionAgentProtocol.buildVisionSystemPrompt().contains("CONVERSATION_MEMORY"))
     }
 }

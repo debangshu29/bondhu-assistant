@@ -95,7 +95,8 @@ class BondhuEngine(private val appContext: Context) {
     private var pendingCardPayAmount: Int? = null
     private var pendingCashAppName: String = ""
 
-    // v3.0: Thread-safe Vision Agent memory + Persistent Card Guard + Tap Debounce
+    // v3.1: Thread-safe Vision Agent memory + Cross-Turn ConversationMemory + Persistent Card Guard + Tap Debounce
+    val conversationMemory = ConversationMemory()
     private var autopilotGoal: String = ""
     private var autopilotChecklist: String = ""
     private var autopilotLastAskedQuestion: String = ""
@@ -759,12 +760,14 @@ class BondhuEngine(private val appContext: Context) {
                     vaultEntries = vaultStore.loadEntries()
                 )
 
+                val memBlock = conversationMemory.buildContextBlock()
                 val stateText = buildString {
                     append("USER_GOAL: $autopilotGoal\n")
                     append("USER_LANGUAGE_PREF: ${prefs.languagePref.id}\n")
                     append("CURRENT_APP: $curPkg\n")
                     append("PHONE_ENV:\n$envContext\n")
                     if (idCheckNote.isNotBlank()) append("LOCAL_ID_MATCH: $idCheckNote\n")
+                    if (memBlock.isNotBlank()) append("$memBlock\n")
                     append("PREVIOUS_PLAN: $autopilotChecklist\n")
                     if (autopilotNotebook.isNotEmpty()) {
                         append("NOTEBOOK (saved candidates across scrolls & apps — compare ALL before answering!):\n")
@@ -803,6 +806,7 @@ class BondhuEngine(private val appContext: Context) {
                 if (decision.checklist.isNotBlank()) autopilotChecklist = decision.checklist
                 if (decision.note.isNotBlank() && autopilotNotebook.none { it.equals(decision.note, ignoreCase = true) }) {
                     autopilotNotebook.add(decision.note)
+                    conversationMemory.recordCandidate(decision.note)
                     if (autopilotNotebook.size > 18) autopilotNotebook.removeAt(0)
                     logsStore.logActivity("Saved note #$stepNum: ${decision.note.take(80)}", "COMPARE")
                 }
@@ -925,6 +929,7 @@ class BondhuEngine(private val appContext: Context) {
                         autopilotLastAskedQuestion = act.question
                         autopilotLastUserReply = ""
                         autopilotHistory.add("Bondhu asked user: \"${act.question.take(140)}\"")
+                        conversationMemory.recordAssistant(act.question, curPkg.substringAfterLast('.'))
                         autopilotWaitingForAnswer = true
                         _ui.update { it.copy(activeTaskSummary = "") }
                         logsStore.logActivity("S$stepNum ASK_USER: ${act.question.take(70)}", "VISION")
@@ -932,6 +937,7 @@ class BondhuEngine(private val appContext: Context) {
                         return@launch
                     }
                     is VisionAction.Done -> {
+                        conversationMemory.recordAssistant(act.summary, curPkg.substringAfterLast('.'))
                         autopilotGoal = ""
                         autopilotChecklist = ""
                         autopilotLastAskedQuestion = ""
@@ -1244,6 +1250,23 @@ class BondhuEngine(private val appContext: Context) {
         val trimmed = text.trim()
         if (trimmed.isEmpty()) return
 
+        // Reset memory explicitly if user asks for a brand-new topic
+        val lowReset = trimmed.lowercase()
+        if (lowReset in setOf("new topic", "forget conversation", "forget chat", "start fresh", "নতুন কথা", "আগের কথা ভুলে যাও", "ভুলে যাও")) {
+            conversationMemory.clear()
+            stopAll()
+            respond(
+                if (prefs.languagePref == LanguagePref.ENGLISH_ONLY) "Okay, I cleared our previous conversation. What would you like to do next?"
+                else "ঠিক আছে, আগের কথা ভুলে নতুন করে শুরু করছি। কী করব বলুন?"
+            )
+            return
+        }
+
+        // Record every user utterance into privacy-scrubbed cross-turn memory!
+        val curAppLabel = BondhuAccessibilityService.instance?.getActiveAppPackage()
+            ?.substringAfterLast('.').orEmpty()
+        conversationMemory.recordUser(trimmed, curAppLabel)
+
         scope.launch {
             // Step 1: Translate Bengali -> English LOCALLY on phone (~20ms, 0 API credits!)
             val localEnglish = bnTranslator.translateBnToEn(trimmed)
@@ -1404,13 +1427,18 @@ class BondhuEngine(private val appContext: Context) {
                             respond("এটি ব্যাংক বা পেমেন্ট স্ক্রিন — নিরাপত্তার জন্য আমি এটা পড়ছি না বা ট্যাপ করছি না। বেরিয়ে যেতে বলুন 'Go back' বা ব্যাংক অ্যাপ খুলতে বলুন 'Banking mode'।")
                             return@launch
                         }
-                        val screenContext = if (snap != null && snap.elements.isNotEmpty()) {
-                            snap.compactText.take(2600)
-                        } else {
-                            ""
-                        }
+                        val memBlock = conversationMemory.buildContextBlock()
+                        val screenContext = buildString {
+                            if (memBlock.isNotBlank()) append("$memBlock\n")
+                            if (snap != null && snap.elements.isNotEmpty()) {
+                                append(snap.compactText.take(2400))
+                            }
+                        }.trim()
                         val result = aiRouter.ask(userPrompt = merged, conversationContext = screenContext)
                         activeContextText = ""
+                        if (result.success) {
+                            conversationMemory.recordAssistant(result.text, snap?.packageName?.substringAfterLast('.').orEmpty())
+                        }
                         logsStore.logActivity("Asked: ${trimmed.take(55)}", if (result.success) "AI" else "PRIVACY")
                         _ui.update { it.copy(activeTaskSummary = "") }
                         if (result.success && tryHandleScreenCommand(result.text)) {
