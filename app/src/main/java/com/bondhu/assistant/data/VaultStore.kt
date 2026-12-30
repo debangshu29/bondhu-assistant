@@ -1,6 +1,7 @@
 package com.bondhu.assistant.data
 
 import android.content.Context
+import android.util.Log
 import com.bondhu.assistant.model.AiProviderConfig
 import com.bondhu.assistant.model.AiProviderType
 import com.bondhu.assistant.model.BillCategory
@@ -68,7 +69,8 @@ class VaultStore(context: Context) {
                     )
                 }
             }
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.w("BondhuVault", "loadEntries JSON error: ${e.javaClass.simpleName}")
             emptyList()
         }
     }
@@ -181,7 +183,8 @@ class VaultStore(context: Context) {
                     model = type.defaultModel
                 )
             }
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.w("BondhuVault", "loadProviders JSON error: ${e.javaClass.simpleName}")
             AiProviderType.entries.map {
                 AiProviderConfig(
                     type = it,
@@ -230,7 +233,8 @@ class VaultStore(context: Context) {
                     add(EmergencyContact(o.getString("id"), o.getString("name"), o.getString("phone")))
                 }
             }
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.w("BondhuVault", "loadEntries JSON error: ${e.javaClass.simpleName}")
             emptyList()
         }
     }
@@ -271,7 +275,8 @@ class VaultStore(context: Context) {
                     )
                 }
             }
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.w("BondhuVault", "loadEntries JSON error: ${e.javaClass.simpleName}")
             emptyList()
         }
     }
@@ -322,7 +327,8 @@ class VaultStore(context: Context) {
                     )
                 }
             }
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.w("BondhuVault", "loadHouseholdBills JSON error: ${e.javaClass.simpleName}")
             defaultHouseholdBillTemplates()
         }
     }

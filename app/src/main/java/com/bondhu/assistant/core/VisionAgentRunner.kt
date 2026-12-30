@@ -50,6 +50,9 @@ internal class VisionAgentRunner(
     private var job: Job? = null
     private val maxSteps = 45
 
+    private fun tr(bn: String, en: String): String =
+        if (prefs.languagePref == LanguagePref.ENGLISH_ONLY) en else bn
+
     fun reset() {
         job?.cancel()
         job = null
@@ -94,6 +97,10 @@ internal class VisionAgentRunner(
         job = scope.launch {
             val sysPrompt = VisionAgentProtocol.buildVisionSystemPrompt()
             var lastFingerprint = ""
+            var lastEnvPkg = ""
+            var cachedEnvSnapshot: PhoneEnvironmentSnapshot? = null
+            var cachedEnvAtMs = 0L
+            var cachedEnvContext = ""
             var stuckCount = 0
             var parseRetries = 0
             var justWaited = false
@@ -106,17 +113,17 @@ internal class VisionAgentRunner(
             for (stepNum in 1..maxSteps) {
                 val svc = BondhuAccessibilityService.instance
                 if (svc == null) {
-                    respond("অ্যাপে কাজ করতে Family Setup → Auto-Tap Helper চালু করুন।", false)
+                    respond(tr("অ্যাপে কাজ করতে Family Setup → Auto-Tap Helper চালু করুন।", "Please turn on Auto-Tap Helper in Family Setup to control apps."), false)
                     return@launch
                 }
 
-                onStateUpdate(BondhuState.WORKING, "Step $stepNum: দেখছি ও ভাবছি…", goal.take(65))
+                onStateUpdate(BondhuState.WORKING, tr("Step $stepNum: দেখছি ও ভাবছি…", "Step $stepNum: Looking & thinking…"), goal.take(65))
 
                 val activePkg = svc.getActiveAppPackage()
                 if (PrivacyGatekeeper.isBlockedPackage(activePkg)) {
                     logsStore.logActivity("Vision Agent stopped on banking/UPI app: $activePkg", "PRIVACY")
                     reset()
-                    respond("ব্যাংক বা UPI অ্যাপ আমার নিরাপত্তার সীমার বাইরে — আমি থেমে গেছি। দয়া করে নিজে কাজ করুন।", false)
+                    respond(tr("ব্যাংক বা UPI অ্যাপ আমার নিরাপত্তার সীমার বাইরে — আমি থেমে গেছি। দয়া করে নিজে কাজ করুন।", "Banking and UPI apps are outside my safety boundary, so I stopped. Please continue manually."), false)
                     return@launch
                 }
 
@@ -129,7 +136,7 @@ internal class VisionAgentRunner(
                     logsStore.logActivity("Vision Agent shielded payment/PIN screen: ${richSnap.packageName}", "PRIVACY")
                     goal = ""
                     checklist = ""
-                    respond("এটি ব্যাংক/PIN বা পেমেন্ট স্ক্রিন — নিরাপত্তার জন্য থেমে গেছি।", false)
+                    respond(tr("এটি ব্যাংক/PIN বা পেমেন্ট স্ক্রিন — নিরাপত্তার জন্য থেমে গেছি।", "This is a banking, PIN, or payment screen — stopped for your safety."), false)
                     return@launch
                 }
 
@@ -147,7 +154,7 @@ internal class VisionAgentRunner(
                     onClearSummary()
                     val appShort = curPkg.substringAfterLast('.').ifBlank { "the screen" }
                     logsStore.logActivity("Vision Agent stuck after 3 tries on $curPkg", "VISION")
-                    respond("'$appShort'-এর একই স্ক্রিনে ৩ বার চেষ্টা করেছি কিন্তু পেজটি বদলায়নি। অন্যভাবে বা অন্য অ্যাপে চেষ্টা করব?", true)
+                    respond(tr("'$appShort'-এর একই স্ক্রিনে ৩ বার চেষ্টা করেছি কিন্তু পেজটি বদলায়নি। অন্যভাবে বা অন্য অ্যাপে চেষ্টা করব?", "Tried 3 times on '$appShort' but the screen didn't change. Want me to try another way or app?"), true)
                     return@launch
                 }
 
@@ -155,21 +162,32 @@ internal class VisionAgentRunner(
                     "\nWARNING: Screen did NOT change after last 2 actions! Do NOT repeat that step — try a different mark, TAP_XY, category, BACK, SCROLL, or ASK_USER!\n"
                 } else ""
 
-                val envSnapshot = PhoneEnvironmentInspector.inspect(appContext)
+                val nowEnvMs = System.currentTimeMillis()
                 val savedBills = vaultStore.loadHouseholdBills()
-                val envContext = PhoneEnvironmentInspector.buildPromptContext(envSnapshot, savedBills)
+                if (cachedEnvSnapshot == null || (nowEnvMs - cachedEnvAtMs) > 60_000L) {
+                    val fresh = PhoneEnvironmentInspector.inspect(appContext)
+                    cachedEnvSnapshot = fresh
+                    cachedEnvAtMs = nowEnvMs
+                    cachedEnvContext = PhoneEnvironmentInspector.buildPromptContext(fresh, savedBills)
+                }
                 val idCheckNote = PhoneEnvironmentInspector.buildLocalIdMatchReport(
                     screenText = legendText,
                     bills = savedBills,
                     vaultEntries = vaultStore.loadEntries()
                 )
+                val includeFullEnv = stepNum == 1 || curPkg != lastEnvPkg
+                lastEnvPkg = curPkg
 
                 val memBlock = conversationMemory.buildContextBlock()
                 val stateText = buildString {
                     append("USER_GOAL: $goal\n")
                     append("USER_LANGUAGE_PREF: ${prefs.languagePref.id}\n")
                     append("CURRENT_APP: $curPkg\n")
-                    append("PHONE_ENV:\n$envContext\n")
+                    if (includeFullEnv) {
+                        append("PHONE_ENV:\n$cachedEnvContext\n")
+                    } else {
+                        append("PHONE_ENV: (unchanged from step 1)\n")
+                    }
                     if (idCheckNote.isNotBlank()) append("LOCAL_ID_MATCH: $idCheckNote\n")
                     if (memBlock.isNotBlank()) append("$memBlock\n")
                     append("PREVIOUS_PLAN: $checklist\n")
@@ -256,7 +274,7 @@ internal class VisionAgentRunner(
                             waitingForAnswer = true
                             onClearSummary()
                             logsStore.logActivity("S$stepNum: Paused before risky '${label.take(40)}'", "SAFETY")
-                            respond("পরের বাটনটি হলো '${label.take(45)}' — আমি কি এগিয়ে যাব? Yes বা No বলুন।", true)
+                            respond(tr("পরের বাটনটি হলো '${label.take(45)}' — আমি কি এগিয়ে যাব? Yes বা No বলুন।", "The next button is '${label.take(45)}' — should I continue? Yes or No."), true)
                             return@launch
                         }
                         onSetIdleState()
@@ -369,7 +387,7 @@ internal class VisionAgentRunner(
                         reset()
                         onClearSummary()
                         logsStore.logActivity("Vision REFUSED boundary: ${act.reason.take(60)}", "PRIVACY")
-                        respond("ব্যাংক বা UPI অ্যাপ আমার নিরাপত্তার সীমার বাইরে — দয়া করে নিজে কাজটি করুন।", false)
+                        respond(tr("ব্যাংক বা UPI অ্যাপ আমার নিরাপত্তার সীমার বাইরে — দয়া করে নিজে কাজটি করুন।", "Banking and UPI apps are outside my safety boundary — please complete this manually."), false)
                         return@launch
                     }
                 }
@@ -377,7 +395,7 @@ internal class VisionAgentRunner(
 
             waitingForAnswer = true
             onClearSummary()
-            respond("অনেকগুলো ধাপ হয়ে গেছে — আমি কি চালিয়ে যাব? Yes বা No বলুন।", true)
+            respond(tr("অনেকগুলো ধাপ হয়ে গেছে — আমি কি চালিয়ে যাব? Yes বা No বলুন।", "We've completed many steps — should I keep going? Yes or No."), true)
         }
     }
 }

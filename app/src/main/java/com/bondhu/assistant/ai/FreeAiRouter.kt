@@ -90,13 +90,31 @@ class FreeAiRouter(
         }
     }
 
+    private val keyRpmWindow = ConcurrentHashMap<String, MutableList<Long>>()
+    @Volatile
+    private var lastRetryAfterMs: Long = 0L
+
     private fun isOnCooldown(providerId: String, model: String): Boolean {
         val until = cooldownUntilMs["$providerId:$model"] ?: return false
         return System.currentTimeMillis() < until
     }
 
+    private fun recordAndShouldSkipRpm(slotId: String, model: String, hasBackup: Boolean): Boolean {
+        val key = "$slotId:$model"
+        val now = System.currentTimeMillis()
+        val bucket = keyRpmWindow.getOrPut(key) { java.util.Collections.synchronizedList(mutableListOf()) }
+        synchronized(bucket) {
+            bucket.removeAll { (now - it) > 60_000L }
+            if (hasBackup && bucket.size >= 14) return true
+            bucket.add(now)
+            return false
+        }
+    }
+
     private fun markCooldown(providerId: String, model: String, durationMs: Long = RATE_LIMIT_COOLDOWN_MS) {
-        cooldownUntilMs["$providerId:$model"] = System.currentTimeMillis() + durationMs
+        val effective = if (lastRetryAfterMs > 0L) maxOf(durationMs, lastRetryAfterMs) else durationMs
+        lastRetryAfterMs = 0L
+        cooldownUntilMs["$providerId:$model"] = System.currentTimeMillis() + effective
     }
 
     private fun cooldownMsForStatusCode(code: Int): Long = when {
@@ -155,9 +173,13 @@ class FreeAiRouter(
                     .distinct()
 
                 for ((kIdx, activeKey) in keys.withIndex()) {
-                    for ((mIdx, modelName) in modelCandidates.withIndex()) {
+                    val liveModels = if (cfg.type == AiProviderType.GEMINI) fetchLiveGeminiFlashModels(activeKey) else emptyList()
+                    val effectiveModels = (modelCandidates + liveModels).distinct()
+                    for ((mIdx, modelName) in effectiveModels.withIndex()) {
                         val slotId = "${cfg.type.id}_k${kIdx + 1}"
                         if (isOnCooldown(slotId, modelName)) continue
+                        val hasBackup = (kIdx < keys.lastIndex) || (mIdx < effectiveModels.lastIndex) || (idx < providers.lastIndex)
+                        if (recordAndShouldSkipRpm(slotId, modelName, hasBackup)) continue
 
                         val effectiveCfg = cfg.copy(apiKey = activeKey, model = modelName)
                         val (replyText, statusCode) = callProviderWithCode(effectiveCfg, systemPrompt, combinedUser)
@@ -669,9 +691,12 @@ class FreeAiRouter(
             OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(jsonBody) }
             val code = conn.responseCode
             if (code in 200..299) {
+                lastRetryAfterMs = 0L
                 val text = BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8)).use { it.readText() }
                 text to code
             } else {
+                val retrySec = conn.getHeaderField("Retry-After")?.trim()?.toLongOrNull()
+                lastRetryAfterMs = if (retrySec != null && retrySec in 1..3600) retrySec * 1000L else 0L
                 null to code
             }
         } finally {
@@ -695,19 +720,7 @@ class FreeAiRouter(
             The user's message comes directly from Whisper speech-to-text in an Indian/Bengali accent.
             Words may be phonetically misheard, merged, or split (in Bengali, Banglish, or English).
             ALWAYS mentally reconstruct what the speaker ACTUALLY meant from sound & context BEFORE deciding:
-            CRITICAL — UNIVERSAL ON-SCREEN APP CONTROL (works in ANY app!):
-            If a CURRENT_APP screen map is provided below, you can directly operate THAT open app instead of re-opening it!
-            Reply with ONLY ONE single exact line starting with SCREEN: or ACTION: (nothing else!):
-            On-screen commands (use whenever the user refers to the currently open app!):
-            - Tap element [N] on screen: SCREEN:TAP|<N>
-            - Type text into input box [N]: SCREEN:TYPE|<N>|<text>
-            - Scroll current screen: SCREEN:SCROLL|down   (or up, left, right)
-            - Go back / Home: SCREEN:BACK   /   SCREEN:HOME
-            - Tap Nth (1,2,3...) or last visible card/video/chat: SCREEN:ORDINAL|<number or last>
-            - Snap photo on camera: SCREEN:SHUTTER
-            - Voice/video call person in currently open WhatsApp chat: SCREEN:WA_CALL|video   (or voice)
-            - If unsure which item the user means on screen: SCREEN:ASK|<short calm question in Bengali/English>
-            App-launch / phone commands (use when the requested app isn't open yet):
+            Reply politely in 1–2 short sentences (or with ONE single exact line starting with ACTION: when launching an app/call/reminder):
             - Call someone by name: ACTION:CALL|<contact name as heard>
             - Call emergency family: ACTION:CALL_FAMILY
             - Call next emergency contact: ACTION:CALL_NEXT

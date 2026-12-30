@@ -517,14 +517,22 @@ class GroqWhisperListener(
         }
 
         scope.launch {
+            val m4aCandidate = File(context.cacheDir, "bondhu_voice_clip.m4a")
+            val uploadFile = withContext(Dispatchers.IO) {
+                AudioCompressor.compressWavToM4a(wavFile, m4aCandidate) ?: wavFile
+            }
+            val isM4a = uploadFile.extension.equals("m4a", ignoreCase = true)
             val (transcript, errorMsg) = transcribeWithGroq(
-                file = wavFile,
+                file = uploadFile,
+                isM4a = isM4a,
+                origWavBytes = wavFile.length(),
                 keys = keysSnapshot,
                 hintPrompt = promptSnapshot,
                 languageCode = langSnapshot,
                 durationSec = durationSec
             )
             wavFile.delete()
+            if (isM4a) m4aCandidate.delete()
             if (token != sessionToken) return@launch
             if (!transcript.isNullOrBlank()) {
                 val rawTrimmed = transcript.trim()
@@ -593,6 +601,8 @@ class GroqWhisperListener(
 
     private suspend fun transcribeWithGroq(
         file: File,
+        isM4a: Boolean,
+        origWavBytes: Long,
         keys: List<String>,
         hintPrompt: String,
         languageCode: String?,
@@ -643,10 +653,12 @@ class GroqWhisperListener(
                         if (hintPrompt.isNotBlank()) {
                             writeField("prompt", hintPrompt)
                         }
-                        // WAV audio file part
+                        // Compressed M4A (or WAV fallback) audio file part
+                        val clipName = if (isM4a) "clip.m4a" else "clip.wav"
+                        val clipMime = if (isM4a) "audio/mp4" else "audio/wav"
                         out.writeBytes("--$boundary\r\n")
-                        out.writeBytes("Content-Disposition: form-data; name=\"file\"; filename=\"clip.wav\"\r\n")
-                        out.writeBytes("Content-Type: audio/wav\r\n\r\n")
+                        out.writeBytes("Content-Disposition: form-data; name=\"file\"; filename=\"$clipName\"\r\n")
+                        out.writeBytes("Content-Type: $clipMime\r\n\r\n")
                         FileInputStream(file).use { input ->
                             input.copyTo(out, bufferSize = 8192)
                         }
@@ -658,10 +670,11 @@ class GroqWhisperListener(
                     if (code in 200..299) {
                         val body = BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8)).use { it.readText() }
                         val text = JSONObject(body).optString("text", "").trim()
+                        val fmtLabel = if (isM4a) "M4A ${file.length() / 1024}KB (from ${origWavBytes / 1024}KB WAV)" else "WAV ${file.length() / 1024}KB"
                         logsStore.logNetworkAudit(
                             provider = "Groq Whisper (Key #${idx + 1})",
                             model = modelName,
-                            sanitizedPayload = "WAV (${"%.1f".format(durationSec)}s, ${file.length() / 1024} KB) → \"${text.take(120)}\"",
+                            sanitizedPayload = "$fmtLabel, ${"%.1f".format(durationSec)}s → \"${text.take(120)}\"",
                             redactionCount = 0,
                             status = if (idx == 0 && mIdx == 0) "OK" else "FALLBACK"
                         )

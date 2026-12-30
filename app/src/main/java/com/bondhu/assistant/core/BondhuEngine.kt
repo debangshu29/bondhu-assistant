@@ -18,6 +18,7 @@ import com.bondhu.assistant.actions.PhoneActions
 import com.bondhu.assistant.actions.PlannedCardFieldFill
 import com.bondhu.assistant.actions.PlannedFieldFill
 import com.bondhu.assistant.actions.SafeCardPaymentEngine
+import com.bondhu.assistant.actions.SearchDeepLinks
 import com.bondhu.assistant.actions.SmartSearchAssistant
 import com.bondhu.assistant.actions.SmartSearchPlan
 import com.bondhu.assistant.actions.VaultFormFiller
@@ -182,8 +183,9 @@ class BondhuEngine(private val appContext: Context) {
                 if (awaitingConfirm) {
                     _ui.update { it.copy(state = BondhuState.CONFIRMING) }
                     if (prefs.autoListenFollowUp) {
+                        val useBnConfirm = prefs.languagePref != LanguagePref.ENGLISH_ONLY
                         // 750ms breather prevents Android ERROR_RECOGNIZER_BUSY right after TTS!
-                        mainHandler.postDelayed({ startTalking(isFollowUp = true, preferBengali = true) }, 750L)
+                        mainHandler.postDelayed({ startTalking(isFollowUp = true, preferBengali = useBnConfirm) }, 750L)
                     }
                 } else if (expectFollowUpAfterSpeak && prefs.autoListenFollowUp) {
                     expectFollowUpAfterSpeak = false
@@ -276,7 +278,8 @@ class BondhuEngine(private val appContext: Context) {
             mainHandler.post {
                 if (_ui.value.state == BondhuState.LISTENING) {
                     _ui.update { it.copy(heardText = "Using phone mic ($reason)…") }
-                    listener.startListening(if (_ui.value.pendingConfirmation != null) "bn-IN" else null)
+                    val confirmLocale = if (_ui.value.pendingConfirmation != null && prefs.languagePref != LanguagePref.ENGLISH_ONLY) "bn-IN" else null
+                    listener.startListening(confirmLocale)
                 }
             }
         }
@@ -309,7 +312,8 @@ class BondhuEngine(private val appContext: Context) {
                 append(ContactsHelper.readNameHintsForWhisper(appContext, prefs, vaultStore))
                 append(" Ownly, Domino's, Zomato, Swiggy, Flipkart, Minutes, MyJio, Amazon, Blinkit, Zepto, Meesho, ")
                 append("Myntra, Urban Company, Airtel, WBSEDCL, Indane, FASTag, AirFiber, shawarma, biryani, pizza, ")
-                append("Pepper Barbecue Chicken, cake, flavour, cart, remove, recharge, value for money, plan, 349.")
+                append("১০০ টাকা, ১৫০ টাকা, ২০০ টাকা, অর্ডার, কার্টে, অ্যাড করো, শাওয়ার্মা, বিরিয়ানি, চিকেন, ")
+                append("কম দামের মধ্যে, রেখে দিন, আর কিছু না, অন্য অ্যাপ খোলো, recharge, plan, 349.")
             }.take(400)
             // Force "bn" (or "en") so Whisper NEVER hallucinates Korean/Hindi/Russian on Banglish speech!
             val langCode = when {
@@ -555,12 +559,30 @@ class BondhuEngine(private val appContext: Context) {
 
     /** Phase 4: Opens the chosen app visibly on screen and hands off to Autopilot (or simple search)! */
     private fun launchVisibleInAppSearch(plan: SmartSearchPlan) {
+        // v4.2 FAST PATH: Jump straight to search results via official Android deep-link (saves 3–5 slow Vision steps!)
+        val jumpedDirect = SearchDeepLinks.tryOpenDirectSearch(appContext, plan.appName, plan.searchText)
         if (BondhuAccessibilityService.isEnabled(appContext) && !prefs.offlineOnlyMode) {
             val extra = buildString {
                 if (plan.wantsCheapest) append(" cheapest lowest price")
                 if (plan.minRating != null) append(" rated ${plan.minRating}+")
             }
-            startAutopilotLoop("Open ${plan.appName} and search ${plan.searchText}$extra", resume = false)
+            val goalText = if (jumpedDirect) {
+                "Inspect the open ${plan.appName} search results for ${plan.searchText}$extra"
+            } else {
+                "Open ${plan.appName} and search ${plan.searchText}$extra"
+            }
+            startAutopilotLoop(goalText, resume = false)
+            return
+        }
+        if (jumpedDirect) {
+            logsStore.logActivity("Direct search deep-link on ${plan.appName}: ${plan.searchText}", "SEARCH")
+            respond(
+                if (prefs.languagePref == LanguagePref.ENGLISH_ONLY) {
+                    "Opened ${plan.appName} search results for '${plan.searchText}'."
+                } else {
+                    "${plan.appName}-এ '${plan.searchText}' সার্চ করে দিয়েছি।"
+                }
+            )
             return
         }
         if (BondhuAccessibilityService.isEnabled(appContext)) {

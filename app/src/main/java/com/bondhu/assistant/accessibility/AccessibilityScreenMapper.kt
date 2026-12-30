@@ -24,6 +24,7 @@ internal object AccessibilityScreenMapper {
 
         val screenH = dm.heightPixels.coerceAtLeast(1)
         val collected = mutableListOf<ScreenElement>()
+        val sensitiveReadOnly = mutableListOf<ScreenElement>()
         val infoSnippets = linkedSetOf<String>()
         val rect = Rect()
         val seenKeys = mutableSetOf<String>()
@@ -31,7 +32,7 @@ internal object AccessibilityScreenMapper {
         val q = ArrayDeque<AccessibilityNodeInfo>()
         q.add(root)
         var visited = 0
-        while (q.isNotEmpty() && visited < 650 && collected.size < 70) {
+        while (q.isNotEmpty() && visited < 750 && collected.size < 65) {
             val n = q.removeFirst()
             visited++
             if (n.isVisibleToUser) {
@@ -69,9 +70,26 @@ internal object AccessibilityScreenMapper {
                             }
                         }
                     }
-                } else if (infoSnippets.size < 18) {
+                } else {
                     val txt = n.text?.toString()?.trim().orEmpty()
-                    if (txt.length in 2..90 && (
+                    // PRIVACY FIX (v4.2): ALWAYS collect read-only TextViews displaying Aadhaar/PAN/Card/Phone
+                    // so PrivacyBadgeBuilder paints over them in the JPEG even when NOT clickable!
+                    if (txt.length >= 4 && com.bondhu.assistant.vision.PrivacyBadgeBuilder.containsSensitiveLiteral(txt)) {
+                        n.getBoundsInScreen(rect)
+                        if (!rect.isEmpty && sensitiveReadOnly.size < 24) {
+                            sensitiveReadOnly.add(
+                                ScreenElement(
+                                    index = 0,
+                                    role = "text",
+                                    label = txt.take(120),
+                                    bounds = Rect(rect),
+                                    isEditable = false,
+                                    isScrollable = false,
+                                    nodeRef = null
+                                )
+                            )
+                        }
+                    } else if (infoSnippets.size < 18 && txt.length in 2..90 && (
                             txt.contains("₹") || txt.contains("Rs", ignoreCase = true) ||
                                 txt.contains("total", ignoreCase = true) ||
                                 txt.contains("amount", ignoreCase = true) ||
@@ -110,7 +128,7 @@ internal object AccessibilityScreenMapper {
         if (PrivacyGatekeeper.isSensitivePaymentScreen(pkg, lines)) {
             return ScreenSnapshot(pkg, isBlocked = true, emptyList(), "")
         }
-        return ScreenSnapshot(pkg, isBlocked = false, sorted, lines.trim())
+        return ScreenSnapshot(pkg, isBlocked = false, sorted, lines.trim(), sensitiveReadOnly)
     }
 
     fun captureLocalOnlyScreenElements(root: AccessibilityNodeInfo): Pair<String, List<ScreenElement>>? {

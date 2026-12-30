@@ -59,6 +59,20 @@ object PrivacyBadgeBuilder {
             READ_ONLY_PAN_REGEX.containsMatchIn(text) ||
             READ_ONLY_PHONE_REGEX.containsMatchIn(text)
 
+    /**
+     * Adaptive resolution: crisp 900px / q72 on Cart, Product, Checkout & Bill screens (so tiny ₹87 vs ₹90
+     * strikethrough prices stay sharp!), compact 680px / q58 on launchers & simple menus!
+     */
+    fun shouldUseHighResPricing(packageName: String, screenText: String): Boolean {
+        val lowPkg = packageName.lowercase()
+        if (lowPkg.contains("launcher") || lowPkg.contains("settings")) return false
+        val low = screenText.lowercase()
+        return low.contains("₹") || low.contains("rs.") || low.contains("rs ") ||
+            low.contains("cart") || low.contains("checkout") || low.contains("coupon") ||
+            low.contains("bill") || low.contains("mrp") || low.contains("price") ||
+            low.contains("subtotal") || low.contains("delivery fee")
+    }
+
     fun buildBadgeForElement(
         el: ScreenElement,
         vaultEntries: List<VaultEntry>,
@@ -170,24 +184,25 @@ object PrivacyBadgeBuilder {
             canvas.drawText(b.badgeText, l + 6f, (t + bt) / 2f + 6f, badgeTextPaint)
         }
 
-        // 2. Paint Set-of-Mark numbered boxes [1], [2], ... (up to 48 clearest elements!)
+        // 2. Paint Set-of-Mark numbered boxes [1]..[65] with compact non-overlapping pills!
         val boxPaint = Paint().apply {
-            color = Color.argb(210, 230, 81, 0) // crisp orange border
+            color = Color.argb(185, 230, 81, 0) // crisp orange border
             style = Paint.Style.STROKE
-            strokeWidth = 2.5f
+            strokeWidth = 2f
         }
         val pillPaint = Paint().apply {
-            color = Color.rgb(230, 81, 0)
+            color = Color.argb(230, 230, 81, 0)
             style = Paint.Style.FILL
         }
         val numPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.WHITE
-            textSize = (17f * (outW / 720f)).coerceAtLeast(13f)
+            textSize = (14f * (outW / 720f)).coerceAtLeast(11.5f)
             typeface = Typeface.DEFAULT_BOLD
         }
         val legend = StringBuilder()
+        val drawnPillAnchors = mutableListOf<Pair<Float, Float>>()
         var drawn = 0
-        for (el in elements.take(48)) {
+        for (el in elements.take(65)) {
             val l = (el.bounds.left * sx).coerceIn(0f, outW - 2f)
             val t = (el.bounds.top * sy).coerceIn(0f, outH - 2f)
             val r = (el.bounds.right * sx).coerceIn(l + 4f, outW.toFloat())
@@ -195,9 +210,19 @@ object PrivacyBadgeBuilder {
             canvas.drawRect(l, t, r, bt, boxPaint)
             val tag = el.index.toString()
             val tw = numPaint.measureText(tag)
-            canvas.drawRect(l, t, l + tw + 10f, t + 22f, pillPaint)
-            canvas.drawText(tag, l + 5f, t + 16f, numPaint)
-            val cleanLbl = if (isSensitiveField(el.label) || containsSensitiveLiteral(el.label)) "[MASKED_FIELD]" else el.label.take(70)
+            // Shift pill slightly if stacked directly on top of another element's pill
+            var pillX = l
+            var pillY = t
+            if (drawnPillAnchors.any { (ax, ay) -> kotlin.math.abs(ax - pillX) < 22f && kotlin.math.abs(ay - pillY) < 16f }) {
+                pillX = (l + tw + 10f).coerceAtMost(outW - tw - 10f)
+            }
+            drawnPillAnchors.add(pillX to pillY)
+            canvas.drawRect(pillX, pillY, pillX + tw + 8f, pillY + 18f, pillPaint)
+            canvas.drawText(tag, pillX + 4f, pillY + 13.5f, numPaint)
+            // FIX (v4.2): Only mask legend text when it holds a real sensitive literal OR is an editable sensitive input!
+            // Never hide harmless buttons like "Mobile Recharge" or "Call Phone" as [MASKED_FIELD]!
+            val shouldMaskLegend = containsSensitiveLiteral(el.label) || (el.isEditable && isSensitiveField(el.label))
+            val cleanLbl = if (shouldMaskLegend) "[MASKED_FIELD]" else el.label.take(70)
             val editFlag = if (el.isEditable) " [INPUT]" else ""
             legend.append("[${el.index}] ${el.role}$editFlag \"$cleanLbl\"\n")
             drawn++

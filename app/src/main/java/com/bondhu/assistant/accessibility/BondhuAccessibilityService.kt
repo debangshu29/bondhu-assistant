@@ -62,7 +62,8 @@ data class ScreenSnapshot(
     val packageName: String,
     val isBlocked: Boolean,
     val elements: List<ScreenElement>,
-    val compactText: String
+    val compactText: String,
+    val sensitiveReadOnlyElements: List<ScreenElement> = emptyList()
 )
 
 /**
@@ -369,9 +370,12 @@ class BondhuAccessibilityService : AccessibilityService() {
         val screenH = dm.heightPixels
         val elements = snap.elements
         val pkg = snap.packageName
-        val badges = elements.mapNotNull { el ->
+        val badges = (elements + snap.sensitiveReadOnlyElements).mapNotNull { el ->
             PrivacyBadgeBuilder.buildBadgeForElement(el, vaultEntries, cards)
         }
+        val highResPricing = PrivacyBadgeBuilder.shouldUseHighResPricing(pkg, snap.compactText)
+        val targetW = if (highResPricing) 900 else 680
+        val quality = if (highResPricing) 72 else 58
 
         return suspendCancellableCoroutine { cont ->
             try {
@@ -400,7 +404,9 @@ class BondhuAccessibilityService : AccessibilityService() {
                                     screenW = screenW,
                                     screenH = screenH,
                                     elements = elements,
-                                    badges = badges
+                                    badges = badges,
+                                    targetWidth = targetW,
+                                    jpegQuality = quality
                                 ).copy(packageName = pkg)
                                 if (cont.isActive) cont.resume(frame)
                             } catch (e: Exception) {

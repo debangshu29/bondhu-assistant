@@ -153,42 +153,61 @@ class MainActivity : FragmentActivity() {
                 }
 
                 when (screen) {
-                    AppScreen.HOME -> HomeScreen(
-                        snapshot = snapshot,
-                        nextReminder = reminders.firstOrNull { it.enabled },
-                        emergencyName = emergencyName,
-                        offlineOnlyMode = offlineOnly,
-                        listeningModeLabel = listeningLabel,
-                        isBengaliSpeech = isBengaliSpeech,
-                        onToggleQuickLanguage = {
-                            val next = if (isBengaliSpeech) LanguagePref.ENGLISH_ONLY else LanguagePref.BENGALI_ENGLISH
-                            engine.prefs.languagePref = next
-                            isBengaliSpeech = next != LanguagePref.ENGLISH_ONLY
-                        },
-                        onTalkTap = { handleTalk() },
-                        onDoneTap = { engine.finishListeningNow() },
-                        onStopTap = { engine.stopAll() },
-                        onYesTap = { engine.confirmPendingYes() },
-                        onNoTap = { engine.confirmPendingNo() },
-                        onCallFamilyTap = {
-                            val hasCall = ContextCompat.checkSelfPermission(
-                                this@MainActivity,
-                                Manifest.permission.CALL_PHONE
-                            ) == PackageManager.PERMISSION_GRANTED
-                            if (!hasCall) {
-                                callPermissionLauncher.launch(Manifest.permission.CALL_PHONE)
+                    AppScreen.HOME -> {
+                        val health = com.bondhu.assistant.core.ServiceHealthChecker.check(this@MainActivity)
+                        val warnText = when {
+                            com.bondhu.assistant.core.HealthIssueType.ACCESSIBILITY_KILLED_BY_OS in health.issues ->
+                                "Auto-Tap Helper stopped — tap to turn back ON"
+                            com.bondhu.assistant.core.HealthIssueType.NOTIF_LISTENER_KILLED_BY_OS in health.issues ->
+                                "Message Reader stopped — tap to turn back ON"
+                            else -> null
+                        }
+                        HomeScreen(
+                            snapshot = snapshot,
+                            nextReminder = reminders.firstOrNull { it.enabled },
+                            emergencyName = emergencyName,
+                            offlineOnlyMode = offlineOnly,
+                            listeningModeLabel = listeningLabel,
+                            isBengaliSpeech = isBengaliSpeech,
+                            onToggleQuickLanguage = {
+                                val next = if (isBengaliSpeech) LanguagePref.ENGLISH_ONLY else LanguagePref.BENGALI_ENGLISH
+                                engine.prefs.languagePref = next
+                                isBengaliSpeech = next != LanguagePref.ENGLISH_ONLY
+                            },
+                            onTalkTap = { handleTalk() },
+                            onDoneTap = { engine.finishListeningNow() },
+                            onStopTap = { engine.stopAll() },
+                            onYesTap = { engine.confirmPendingYes() },
+                            onNoTap = { engine.confirmPendingNo() },
+                            onCallFamilyTap = {
+                                val hasCall = ContextCompat.checkSelfPermission(
+                                    this@MainActivity,
+                                    Manifest.permission.CALL_PHONE
+                                ) == PackageManager.PERMISSION_GRANTED
+                                if (!hasCall) {
+                                    callPermissionLauncher.launch(Manifest.permission.CALL_PHONE)
+                                }
+                                engine.triggerHelpCallFamily()
+                            },
+                            onOpenReminders = {
+                                reminders = engine.logsStore.loadReminders()
+                                screen = AppScreen.REMINDERS
+                            },
+                            onOpenMessages = { screen = AppScreen.MESSAGES },
+                            onOpenLearning = { screen = AppScreen.LEARNING },
+                            onOpenFamilySetup = { screen = AppScreen.FAMILY_SETUP },
+                            onToggleFloating = { handleToggleFloating(it) },
+                            healthWarningText = warnText,
+                            onFixHealthWarning = {
+                                val target = if (com.bondhu.assistant.core.HealthIssueType.ACCESSIBILITY_KILLED_BY_OS in health.issues) {
+                                    Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
+                                } else {
+                                    Intent("android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS")
+                                }
+                                startActivity(target)
                             }
-                            engine.triggerHelpCallFamily()
-                        },
-                        onOpenReminders = {
-                            reminders = engine.logsStore.loadReminders()
-                            screen = AppScreen.REMINDERS
-                        },
-                        onOpenMessages = { screen = AppScreen.MESSAGES },
-                        onOpenLearning = { screen = AppScreen.LEARNING },
-                        onOpenFamilySetup = { screen = AppScreen.FAMILY_SETUP },
-                        onToggleFloating = { handleToggleFloating(it) }
-                    )
+                        )
+                    }
 
                     AppScreen.MESSAGES -> MessagesScreen(
                         listenerEnabled = BondhuNotificationListener.isEnabled(this@MainActivity),

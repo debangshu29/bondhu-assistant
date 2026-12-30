@@ -3,6 +3,7 @@ package com.bondhu.assistant.actions
 import android.Manifest
 import android.app.SearchManager
 import android.content.Context
+import android.util.Log
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.AudioManager
@@ -44,7 +45,8 @@ object PhoneActions {
         return try {
             context.startActivity(intent)
             "Wi-Fi settings খুলে দিয়েছি। এখান থেকে চালু বা বন্ধ করতে পারবেন।"
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.w("BondhuPhone", "openWifiPanel failed: ${e.javaClass.simpleName}")
             openSettings(context)
         }
     }
@@ -55,7 +57,8 @@ object PhoneActions {
                 Intent(Settings.ACTION_DISPLAY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             )
             "Display ও text size settings খুলে দিয়েছি।"
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.w("BondhuPhone", "openWifiPanel failed: ${e.javaClass.simpleName}")
             openSettings(context)
         }
     }
@@ -64,7 +67,8 @@ object PhoneActions {
         return try {
             context.startActivity(Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             "Settings খুলে দিয়েছি।"
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.w("BondhuPhone", "openSettings failed: ${e.javaClass.simpleName}")
             "Settings খুলতে পারিনি।"
         }
     }
@@ -91,7 +95,8 @@ object PhoneActions {
                 }
             )
             "আপনার ফটোগুলি খুলে দিয়েছি।"
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.w("BondhuPhone", "openGallery failed: ${e.javaClass.simpleName}")
             "গ্যালারি অ্যাপটি খুঁজে পাইনি।"
         }
     }
@@ -103,7 +108,8 @@ object PhoneActions {
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             )
             "Camera খুলে দিয়েছি।"
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.w("BondhuPhone", "openCamera failed: ${e.javaClass.simpleName}")
             "Camera খুলতে পারিনি।"
         }
     }
@@ -164,7 +170,8 @@ object PhoneActions {
         }
         val apps = try {
             pm.queryIntentActivities(launcherIntent, 0)
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.w("BondhuPhone", "openAnyInstalledApp scan failed: ${e.javaClass.simpleName}")
             return "অ্যাপ লিস্ট পড়তে পারিনি।"
         }
 
@@ -210,7 +217,8 @@ object PhoneActions {
             val intent = Intent(Intent.ACTION_DIAL).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             context.startActivity(intent)
             "Phone অ্যাপটি খুলে দিয়েছি।"
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.w("BondhuPhone", "openDialer failed: ${e.javaClass.simpleName}")
             "Phone অ্যাপ খুলতে পারিনি।"
         }
     }
@@ -297,7 +305,8 @@ object PhoneActions {
             } else {
                 "$name-এর নম্বর ডায়ালারে খুলে দিয়েছি। সরাসরি কল করতে Phone permission চালু করুন।"
             }
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.w("BondhuPhone", "direct call failed: ${e.javaClass.simpleName}")
             "কল করতে পারিনি।"
         }
     }

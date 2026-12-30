@@ -76,7 +76,9 @@ fun HomeScreen(
     onOpenMessages: () -> Unit,
     onOpenLearning: () -> Unit,
     onOpenFamilySetup: () -> Unit,
-    onToggleFloating: (Boolean) -> Unit
+    onToggleFloating: (Boolean) -> Unit,
+    healthWarningText: String? = null,
+    onFixHealthWarning: (() -> Unit)? = null
 ) {
     Column(
         modifier = Modifier
@@ -142,6 +144,27 @@ fun HomeScreen(
         }
 
         Spacer(modifier = Modifier.height(10.dp))
+
+        // Compact Samsung/OS silent-kill alert directly on Home Screen so parents see it immediately!
+        if (!healthWarningText.isNullOrBlank()) {
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = BondhuColors.HelpCoralSoft,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 8.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .clickable { onFixHealthWarning?.invoke() }
+            ) {
+                Text(
+                    text = "⚠ $healthWarningText",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = BondhuColors.HelpCoral,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                )
+            }
+        }
 
         // Cute animated Bondhu mascot!
         BondhuMascot(
