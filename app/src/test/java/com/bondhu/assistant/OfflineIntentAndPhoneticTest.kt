@@ -12,6 +12,8 @@ import com.bondhu.assistant.actions.SmartSearchAssistant
 import com.bondhu.assistant.actions.VaultFormFiller
 import com.bondhu.assistant.core.AutopilotParser
 import com.bondhu.assistant.core.AutopilotStep
+import com.bondhu.assistant.model.AiProviderConfig
+import com.bondhu.assistant.model.AiProviderType
 import com.bondhu.assistant.model.VaultCard
 import com.bondhu.assistant.model.VaultEntry
 import com.bondhu.assistant.privacy.AppLegitimacyChecker
@@ -422,5 +424,18 @@ class OfflineIntentAndPhoneticTest {
         assertEquals(fpA, fpB)
         assertTrue(fpA != fpC)
         assertTrue(AutopilotParser.looksLikeMultiStepGoal("recharge my phone and select the plan"))
+    }
+
+    @Test
+    fun v13DynamicMultiKeyDeduplicatesAndPreservesOrder() {
+        val cfg = AiProviderConfig(
+            type = AiProviderType.GEMINI,
+            enabled = true,
+            apiKey = "key_one",
+            backupApiKey = "key_two",
+            apiKeys = listOf("key_one", "key_two", "key_three", "  ", "key_two", "key_four"),
+            model = "gemini-3.8-flash"
+        )
+        assertEquals(listOf("key_one", "key_two", "key_three", "key_four"), cfg.allKeys())
     }
 }

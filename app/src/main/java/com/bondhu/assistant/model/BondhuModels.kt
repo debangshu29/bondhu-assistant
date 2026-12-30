@@ -129,8 +129,21 @@ data class AiProviderConfig(
     val enabled: Boolean,
     val apiKey: String,
     val backupApiKey: String = "",
+    val apiKeys: List<String> = listOfNotNull(
+        apiKey.trim().takeIf { it.isNotBlank() },
+        backupApiKey.trim().takeIf { it.isNotBlank() }
+    ).distinct(),
     val model: String
-)
+) {
+    /** Always returns all configured non-blank keys in order (Key #1, #2, #3, ...). */
+    fun allKeys(): List<String> {
+        val merged = (apiKeys + listOf(apiKey, backupApiKey))
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .distinct()
+        return merged
+    }
+}
 
 data class VaultEntry(
     val id: String,

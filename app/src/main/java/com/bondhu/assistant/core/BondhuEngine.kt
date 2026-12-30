@@ -268,7 +268,7 @@ class BondhuEngine(private val appContext: Context) {
 
     private fun groqKeys(): List<String> {
         val cfg = vaultStore.loadProviders().firstOrNull { it.type == AiProviderType.GROQ } ?: return emptyList()
-        return listOf(cfg.apiKey, cfg.backupApiKey).map { it.trim() }.filter { it.isNotBlank() }.distinct()
+        return cfg.allKeys()
     }
 
     fun startTalking(isFollowUp: Boolean = false, preferBengali: Boolean = false) {

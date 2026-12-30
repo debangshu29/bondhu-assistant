@@ -74,7 +74,7 @@ class FreeAiRouter(
             }
 
             val providers = vaultStore.loadProviders()
-                .filter { it.enabled && it.apiKey.isNotBlank() }
+                .filter { it.enabled && it.allKeys().isNotEmpty() }
 
             if (providers.isEmpty()) {
                 return@withContext AiReplyResult(
@@ -92,10 +92,7 @@ class FreeAiRouter(
             }
 
             for ((idx, cfg) in providers.withIndex()) {
-                val keys = listOf(cfg.apiKey, cfg.backupApiKey)
-                    .map { it.trim() }
-                    .filter { it.isNotBlank() }
-                    .distinct()
+                val keys = cfg.allKeys()
                 val modelCandidates = (listOf(cfg.model.ifBlank { cfg.type.defaultModel }) + cfg.type.fallbackModels)
                     .map { it.trim() }
                     .filter { it.isNotBlank() }
@@ -167,7 +164,7 @@ class FreeAiRouter(
             return@withContext AiReplyResult("STEP:ASK_USER|Offline mode is ON — please turn it off to run multi-step app tasks.", "OFFLINE", false)
         }
         val ordered = vaultStore.loadProviders()
-            .filter { it.enabled && it.apiKey.isNotBlank() }
+            .filter { it.enabled && it.allKeys().isNotEmpty() }
             .sortedBy {
                 when (it.type) {
                     AiProviderType.GROQ -> 0      // Fastest for multi-step screen loops!
@@ -179,7 +176,7 @@ class FreeAiRouter(
             return@withContext AiReplyResult(noKeyMessage(), "NONE", false)
         }
         for (cfg in ordered) {
-            val keys = listOf(cfg.apiKey, cfg.backupApiKey).map { it.trim() }.filter { it.isNotBlank() }.distinct()
+            val keys = cfg.allKeys()
             val models = (listOf(cfg.model.ifBlank { cfg.type.defaultModel }) + cfg.type.fallbackModels)
                 .map { it.trim() }.filter { it.isNotBlank() }.distinct()
             for ((kIdx, activeKey) in keys.withIndex()) {
@@ -210,27 +207,46 @@ class FreeAiRouter(
         AiReplyResult(fallbackErrorMessage(), "ERROR", false)
     }
 
+    suspend fun testSingleKey(
+        type: AiProviderType,
+        model: String,
+        apiKey: String,
+        keyNumber: Int
+    ): Pair<Boolean, String> = withContext(Dispatchers.IO) {
+        val clean = apiKey.trim()
+        if (clean.isBlank()) return@withContext false to "Key #$keyNumber is empty."
+        val candidates = (listOf(model.ifBlank { type.defaultModel }) + type.fallbackModels)
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .distinct()
+        var lastCode = 0
+        for (modelName in candidates) {
+            val (reply, code) = callProviderWithCode(
+                cfg = AiProviderConfig(type = type, enabled = true, apiKey = clean, model = modelName),
+                systemPrompt = "Reply with only: Hello from Bondhu!",
+                userMessage = "Say hello."
+            )
+            lastCode = code
+            if (reply != null) {
+                val whisperNote = if (type == AiProviderType.GROQ) {
+                    if (checkGroqWhisperModel(clean)) " • Whisper HD: Ready ✓" else " • Whisper HD: Unavailable"
+                } else ""
+                return@withContext true to "Key #$keyNumber ✓ Connected via $modelName! Reply: ${reply.take(40)}$whisperNote"
+            }
+        }
+        val errNote = if (lastCode > 0) " (HTTP $lastCode)" else ""
+        false to "Key #$keyNumber ✗ Failed$errNote — check key, internet, or free quota."
+    }
+
     suspend fun testProvider(cfg: AiProviderConfig): Pair<Boolean, String> =
         withContext(Dispatchers.IO) {
-            if (cfg.apiKey.isBlank()) return@withContext false to "API key is empty."
-            val candidates = (listOf(cfg.model.ifBlank { cfg.type.defaultModel }) + cfg.type.fallbackModels)
-                .map { it.trim() }
-                .filter { it.isNotBlank() }
-                .distinct()
-            for (modelName in candidates) {
-                val reply = callProvider(
-                    cfg = cfg.copy(model = modelName),
-                    systemPrompt = "Reply with only: Hello from Bondhu!",
-                    userMessage = "Say hello."
-                )
-                if (reply != null) {
-                    val whisperNote = if (cfg.type == AiProviderType.GROQ) {
-                        if (checkGroqWhisperModel(cfg.apiKey)) " • Whisper HD: Ready ✓" else " • Whisper HD: Unavailable"
-                    } else ""
-                    return@withContext true to "Connected via $modelName! Reply: ${reply.take(50)}$whisperNote"
-                }
+            val keys = cfg.allKeys()
+            if (keys.isEmpty()) return@withContext false to "No API keys added yet."
+            for ((idx, key) in keys.withIndex()) {
+                val (ok, msg) = testSingleKey(cfg.type, cfg.model, key, idx + 1)
+                if (ok) return@withContext true to msg
             }
-            false to "Could not reach ${cfg.type.displayName}. Check key, internet, or free quota."
+            false to "None of the ${keys.size} ${cfg.type.displayName} key(s) connected. Test each key individually above."
         }
 
     private fun checkGroqWhisperModel(apiKey: String): Boolean {

@@ -141,11 +141,27 @@ class VaultStore(context: Context) {
             for (i in 0 until arr.length()) {
                 val obj = arr.getJSONObject(i)
                 val type = AiProviderType.fromId(obj.getString("type"))
+                val legacyPrimary = obj.optString("apiKey", "").trim()
+                val legacyBackup = obj.optString("backupApiKey", "").trim()
+                val keysArr = obj.optJSONArray("apiKeys")
+                val dynamicKeys = buildList {
+                    if (keysArr != null) {
+                        for (k in 0 until keysArr.length()) {
+                            val v = keysArr.optString(k, "").trim()
+                            if (v.isNotBlank()) add(v)
+                        }
+                    }
+                    if (isEmpty()) {
+                        if (legacyPrimary.isNotBlank()) add(legacyPrimary)
+                        if (legacyBackup.isNotBlank()) add(legacyBackup)
+                    }
+                }.distinct()
                 saved[type] = AiProviderConfig(
                     type = type,
                     enabled = obj.optBoolean("enabled", false),
-                    apiKey = obj.optString("apiKey", ""),
-                    backupApiKey = obj.optString("backupApiKey", ""),
+                    apiKey = dynamicKeys.getOrNull(0).orEmpty(),
+                    backupApiKey = dynamicKeys.getOrNull(1).orEmpty(),
+                    apiKeys = dynamicKeys,
                     model = obj.optString("model", type.defaultModel).ifBlank { type.defaultModel }
                 )
             }
@@ -172,12 +188,16 @@ class VaultStore(context: Context) {
     fun saveProviders(providers: List<AiProviderConfig>) {
         val arr = JSONArray()
         providers.forEach { cfg ->
+            val cleanList = cfg.allKeys()
+            val arrKeys = JSONArray()
+            cleanList.forEach { arrKeys.put(it) }
             arr.put(
                 JSONObject().apply {
                     put("type", cfg.type.id)
                     put("enabled", cfg.enabled)
-                    put("apiKey", cfg.apiKey.trim())
-                    put("backupApiKey", cfg.backupApiKey.trim())
+                    put("apiKey", cleanList.getOrNull(0).orEmpty())
+                    put("backupApiKey", cleanList.getOrNull(1).orEmpty())
+                    put("apiKeys", arrKeys)
                     put("model", cfg.model.trim().ifBlank { cfg.type.defaultModel })
                 }
             )

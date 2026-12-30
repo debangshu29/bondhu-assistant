@@ -776,8 +776,31 @@ private fun FreeAiTab(engine: BondhuEngine) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var providers by remember { mutableStateOf(engine.vaultStore.loadProviders()) }
-    var statusMap by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    var keyDrafts by remember {
+        mutableStateOf(
+            providers.associate { cfg ->
+                val list = cfg.allKeys().toMutableList()
+                if (list.isEmpty()) list.add("")
+                cfg.type.id to list.toList()
+            }
+        )
+    }
+    var keyStatusMap by remember { mutableStateOf<Map<String, Pair<Boolean, String>>>(emptyMap()) }
     var usage by remember { mutableStateOf(engine.usageTracker.snapshot()) }
+
+    fun saveKeyList(providerIndex: Int, newList: List<String>) {
+        val cfg = providers[providerIndex]
+        keyDrafts = keyDrafts + (cfg.type.id to newList)
+        val clean = newList.map { it.trim() }.filter { it.isNotBlank() }.distinct()
+        val updated = providers.toMutableList()
+        updated[providerIndex] = cfg.copy(
+            apiKey = clean.getOrNull(0).orEmpty(),
+            backupApiKey = clean.getOrNull(1).orEmpty(),
+            apiKeys = clean
+        )
+        providers = updated
+        engine.vaultStore.saveProviders(updated)
+    }
 
     SectionCard("Today's Usage & Limit Tracker (${usage.dateKey})") {
         val minUsed = "%.1f".format(usage.whisperSeconds / 60f)
@@ -847,32 +870,96 @@ private fun FreeAiTab(engine: BondhuEngine) {
                 Spacer(modifier = Modifier.width(6.dp))
                 Text("Get Free Key (${cfg.type.name})")
             }
-            OutlinedTextField(
-                value = cfg.apiKey,
-                onValueChange = { key ->
-                    val updated = providers.toMutableList()
-                    updated[index] = cfg.copy(apiKey = key)
-                    providers = updated
-                    engine.vaultStore.saveProviders(updated)
-                },
-                label = { Text("Primary Free API Key (#1)") },
-                visualTransformation = PasswordVisualTransformation(),
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
-            )
-            OutlinedTextField(
-                value = cfg.backupApiKey,
-                onValueChange = { key ->
-                    val updated = providers.toMutableList()
-                    updated[index] = cfg.copy(backupApiKey = key)
-                    providers = updated
-                    engine.vaultStore.saveProviders(updated)
-                },
-                label = { Text("Backup API Key (#2 — 2nd account, optional)") },
-                visualTransformation = PasswordVisualTransformation(),
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
-            )
+            val keysForProvider = keyDrafts[cfg.type.id] ?: listOf("")
+            keysForProvider.forEachIndexed { kIdx, keyVal ->
+                val statusKey = "${cfg.type.id}_$kIdx"
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        OutlinedTextField(
+                            value = keyVal,
+                            onValueChange = { next ->
+                                val mut = keysForProvider.toMutableList()
+                                mut[kIdx] = next
+                                saveKeyList(index, mut)
+                            },
+                            label = { Text("API Key #${kIdx + 1}") },
+                            visualTransformation = PasswordVisualTransformation(),
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                        OutlinedButton(
+                            onClick = {
+                                scope.launch {
+                                    keyStatusMap = keyStatusMap + (statusKey to (true to "Key #${kIdx + 1}: Testing…"))
+                                    val result = engine.aiRouter.testSingleKey(cfg.type, cfg.model, keyVal, kIdx + 1)
+                                    keyStatusMap = keyStatusMap + (statusKey to result)
+                                }
+                            }
+                        ) {
+                            Text("Test", maxLines = 1)
+                        }
+                        IconButton(
+                            onClick = {
+                                val mut = keysForProvider.toMutableList()
+                                if (mut.size > 1) {
+                                    mut.removeAt(kIdx)
+                                } else {
+                                    mut[0] = ""
+                                }
+                                // Clear stale status lines for shifted indices cleanly
+                                keyStatusMap = keyStatusMap.filterKeys { !it.startsWith("${cfg.type.id}_") }
+                                saveKeyList(index, mut)
+                            }
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Delete,
+                                contentDescription = "Remove key",
+                                tint = BondhuColors.HelpCoral
+                            )
+                        }
+                    }
+                    keyStatusMap[statusKey]?.let { (ok, msg) ->
+                        Text(
+                            text = msg,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (msg.endsWith("Testing…")) BondhuColors.MutedInk
+                            else if (ok) BondhuColors.LeafGreen
+                            else BondhuColors.HelpCoral
+                        )
+                    }
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(
+                    onClick = {
+                        saveKeyList(index, keysForProvider + "")
+                    }
+                ) {
+                    Icon(Icons.Rounded.Add, contentDescription = null)
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Add Key")
+                }
+                OutlinedButton(
+                    onClick = {
+                        scope.launch {
+                            keysForProvider.forEachIndexed { kIdx, keyVal ->
+                                if (keyVal.isNotBlank()) {
+                                    val sk = "${cfg.type.id}_$kIdx"
+                                    keyStatusMap = keyStatusMap + (sk to (true to "Key #${kIdx + 1}: Testing…"))
+                                    val res = engine.aiRouter.testSingleKey(cfg.type, cfg.model, keyVal, kIdx + 1)
+                                    keyStatusMap = keyStatusMap + (sk to res)
+                                }
+                            }
+                        }
+                    }
+                ) {
+                    Text("Test All")
+                }
+            }
             OutlinedTextField(
                 value = cfg.model,
                 onValueChange = { model ->
@@ -885,22 +972,6 @@ private fun FreeAiTab(engine: BondhuEngine) {
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
             )
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(
-                    onClick = {
-                        scope.launch {
-                            statusMap = statusMap + (cfg.type.id to "Testing…")
-                            val (_, msg) = engine.aiRouter.testProvider(cfg)
-                            statusMap = statusMap + (cfg.type.id to msg)
-                        }
-                    }
-                ) {
-                    Text("Test Connection")
-                }
-            }
-            statusMap[cfg.type.id]?.let { msg ->
-                Text(msg, style = MaterialTheme.typography.labelMedium, color = BondhuColors.CalmTeal)
-            }
         }
     }
 }
