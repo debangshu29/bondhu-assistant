@@ -421,7 +421,7 @@ class BondhuEngine(private val appContext: Context) {
         val first = contacts.first()
         emergencyCallIndex = 0
         askConfirm(
-            prompt = "${first.name}-কে সরাসরি কল করব? (Priority #1) Yes বা No বলুন।",
+            prompt = "${first.name}-কে সরাসরি কল করব? Yes বা No বলুন।",
             action = "CALL_EMERGENCY_IDX:0",
             label = "Call ${first.name}"
         )
@@ -431,12 +431,12 @@ class BondhuEngine(private val appContext: Context) {
         val contacts = emergencyContacts()
         val nextIdx = emergencyCallIndex + 1
         if (contacts.isEmpty() || nextIdx >= contacts.size) {
-            respond("সব emergency contact-কে কল করা হয়ে গেছে। (No more contacts in priority list.)")
+            respond("সব emergency contact-কে কল করা হয়ে গেছে। (No more saved contacts.)")
             return
         }
         val next = contacts[nextIdx]
         askConfirm(
-            prompt = "পরের জন ${next.name}-কে (Priority #${nextIdx + 1}) কল করব? Yes বা No বলুন।",
+            prompt = "পরের জন ${next.name}-কে কল করব? Yes বা No বলুন।",
             action = "CALL_EMERGENCY_IDX:$nextIdx",
             label = "Call ${next.name}"
         )
