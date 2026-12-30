@@ -6,11 +6,14 @@ import com.bondhu.assistant.actions.ConfirmChoice
 import com.bondhu.assistant.actions.ContactsHelper
 import com.bondhu.assistant.actions.OfflineCommand
 import com.bondhu.assistant.actions.OfflineIntentMatcher
+import com.bondhu.assistant.actions.PaymentGateDecision
 import com.bondhu.assistant.actions.SafeCardPaymentEngine
 import com.bondhu.assistant.actions.SmartSearchAssistant
 import com.bondhu.assistant.actions.VaultFormFiller
 import com.bondhu.assistant.model.VaultCard
 import com.bondhu.assistant.model.VaultEntry
+import com.bondhu.assistant.privacy.AppLegitimacyChecker
+import com.bondhu.assistant.privacy.AppTrustLevel
 import com.bondhu.assistant.privacy.OfficialSourceWhitelist
 import com.bondhu.assistant.privacy.PrivacyGatekeeper
 import com.bondhu.assistant.privacy.ScamLevel
@@ -303,19 +306,49 @@ class OfflineIntentAndPhoneticTest {
         assertEquals(4.0f, filteredBiryani.minRating)
         assertTrue(filteredBiryani.searchText.lowercase().contains("biryani"))
 
-        // 4. Safe on-device card payment gates
+        // 4. Dynamic Smart Trust & Safe Card Payment Gates (NO rigid hardcoded list!)
+        val playStoreWowEats = AppLegitimacyChecker.evaluateSignals("com.woweats.app", "WowEats", "com.android.vending", false)
+        assertEquals(AppTrustLevel.TRUSTED_STORE, playStoreWowEats.level)
+        assertTrue(playStoreWowEats.isTrusted)
+
+        val sideloadUnknown = AppLegitimacyChecker.evaluateSignals("com.shady.apk", "FreeCash", "", false)
+        assertEquals(AppTrustLevel.UNKNOWN_SOURCE, sideloadUnknown.level)
+        assertTrue(!sideloadUnknown.isTrusted)
+
         SafeCardPaymentEngine.resetRetryGuardForTest()
         val card = VaultCard("c1", "Home HDFC", "HDFC", "DEBIT", "Ramesh Ghosh", "4242424242421234", "08/29", "456")
         assertTrue(SafeCardPaymentEngine.maskedCardSummary(card).contains("1234"))
         assertTrue(!SafeCardPaymentEngine.maskedCardSummary(card).contains("42424242"))
-        assertTrue(SafeCardPaymentEngine.checkSafetyGate("com.fake.app", 500, 5000) != null)
-        assertTrue(SafeCardPaymentEngine.checkSafetyGate("in.amazon.mShop.android.shopping", 8500, 5000) != null)
-        assertEquals(null, SafeCardPaymentEngine.checkSafetyGate("in.amazon.mShop.android.shopping", 1200, 5000, nowMs = 1000L))
-        SafeCardPaymentEngine.recordAttempt("in.amazon.mShop.android.shopping", 1200, nowMs = 1000L)
-        // Duplicate retry within 3 minutes MUST be blocked!
-        assertTrue(SafeCardPaymentEngine.checkSafetyGate("in.amazon.mShop.android.shopping", 1200, 5000, nowMs = 20_000L) != null)
-        // After 3 minutes, allowed again
-        assertEquals(null, SafeCardPaymentEngine.checkSafetyGate("in.amazon.mShop.android.shopping", 1200, 5000, nowMs = 200_000L))
+
+        // Play Store app (WowEats, even though NOT in hardcoded list!) under cap -> Allowed!
+        assertTrue(SafeCardPaymentEngine.evaluateGate(playStoreWowEats, 450, 5000, nowMs = 1000L) is PaymentGateDecision.Allowed)
+        // Unknown sideloaded app under cap -> NeedsWarningOverride (user can still override!)
+        assertTrue(SafeCardPaymentEngine.evaluateGate(sideloadUnknown, 450, 5000, nowMs = 1000L) is PaymentGateDecision.NeedsWarningOverride)
+        assertTrue(SafeCardPaymentEngine.evaluateGate(sideloadUnknown, 450, 5000, userOverrodeWarning = true, nowMs = 1000L) is PaymentGateDecision.Allowed)
+        // HARD SPENDING CAP (> ₹5000) -> ALWAYS HardBlocked, even with userOverrodeWarning = true!
+        assertTrue(SafeCardPaymentEngine.evaluateGate(playStoreWowEats, 8500, 5000, userOverrodeWarning = true, nowMs = 1000L) is PaymentGateDecision.HardBlocked)
+        assertTrue(SafeCardPaymentEngine.evaluateGate(sideloadUnknown, 8500, 5000, userOverrodeWarning = true, nowMs = 1000L) is PaymentGateDecision.HardBlocked)
+        // P2P transfer -> ALWAYS HardBlocked!
+        assertTrue(SafeCardPaymentEngine.evaluateGate(playStoreWowEats, 500, 5000, isP2PTransfer = true, nowMs = 1000L) is PaymentGateDecision.HardBlocked)
+        // Duplicate retry within 3 minutes -> ALWAYS HardBlocked!
+        SafeCardPaymentEngine.recordAttempt("com.woweats.app", 1200, nowMs = 1000L)
+        assertTrue(SafeCardPaymentEngine.evaluateGate(playStoreWowEats, 1200, 5000, nowMs = 20_000L) is PaymentGateDecision.HardBlocked)
+        assertTrue(SafeCardPaymentEngine.evaluateGate(playStoreWowEats, 1200, 5000, nowMs = 200_000L) is PaymentGateDecision.Allowed)
+
+        // Wallet, Address, Verified Bill vs P2P detection
+        val amazonCheckout = CheckoutFeeInspector.inspect("Delivering to: 12 Park Street, Kolkata\nAmazon Pay Balance\nCredit Card\nCash on Delivery\nGrand Total ₹999")
+        assertEquals("Amazon Pay Balance", amazonCheckout.walletLabel)
+        assertTrue(amazonCheckout.deliveryAddressHint?.contains("Park Street") == true)
+        assertEquals(3, amazonCheckout.availableOptionsList().size)
+        val elecBill = CheckoutFeeInspector.inspect("CESC Electricity Bill\nConsumer Number: 1234567890\nBill Amount ₹1,450")
+        assertTrue(elecBill.isVerifiedBillScreen)
+        assertTrue(!elecBill.isP2PTransferScreen)
+        val p2p = CheckoutFeeInspector.inspect("Send money to Rahul\nEnter UPI ID")
+        assertTrue(p2p.isP2PTransferScreen)
+        assertTrue(!p2p.isVerifiedBillScreen)
+
+        assertEquals(OfflineCommand.ListPaymentOptions, OfflineIntentMatcher.match("payment options"))
+        assertEquals(OfflineCommand.ForcePayCash, OfflineIntentMatcher.match("cash is okay"))
 
         // 5. Phase 4 voice intents
         val s1 = OfflineIntentMatcher.match("open amazon and search laptop") as OfflineCommand.SmartAppSearch

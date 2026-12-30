@@ -31,6 +31,11 @@ $remoteUrl = (git -C $ProjectRoot remote get-url origin).Trim()
 Push-Location $WorkDir
 try {
     git init -b updates | Out-Null
+    git config http.postBuffer 524288000
+    git config http.version HTTP/1.1
+    git config http.lowSpeedLimit 0
+    git config http.lowSpeedTime 999999
+    git config core.compression 0
     git remote add origin $remoteUrl
     Copy-Item -Path $ApkPath -Destination (Join-Path $WorkDir "bondhu-latest.apk") -Force
 

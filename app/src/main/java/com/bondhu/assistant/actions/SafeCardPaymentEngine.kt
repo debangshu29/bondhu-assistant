@@ -2,7 +2,8 @@ package com.bondhu.assistant.actions
 
 import com.bondhu.assistant.accessibility.ScreenElement
 import com.bondhu.assistant.model.VaultCard
-import com.bondhu.assistant.privacy.OfficialSourceWhitelist
+import com.bondhu.assistant.privacy.AppTrustLevel
+import com.bondhu.assistant.privacy.AppTrustReport
 
 data class PlannedCardFieldFill(
     val elementIndex: Int,
@@ -10,13 +11,22 @@ data class PlannedCardFieldFill(
     val value: String
 )
 
+sealed class PaymentGateDecision {
+    data object Allowed : PaymentGateDecision()
+    data class HardBlocked(val reason: String) : PaymentGateDecision()
+    data class NeedsWarningOverride(val warning: String) : PaymentGateDecision()
+}
+
 /**
- * Phase 4 Safe On-Device Card Payment Engine.
+ * Phase 4 Dynamic Smart Card Payment Engine (NO rigid hardcoded app list!).
  * - Strictly 100% offline (card number, expiry, CVV NEVER leave the phone or reach AI!)
- * - Official-source whitelist ONLY (blocks unknown apps)
- * - Spending cap guard (default Rs 5,000, configurable by family)
- * - No auto-retry guard (blocks double-payment within 3 minutes for same app+amount!)
- * - Never stores or asks for physical ATM PINs
+ * - Works on ANY Play Store / OEM / official app (WowEats, KFC, GoMechanic, Cars24,
+ *   Yatri Sathi, inDrive, Meesho, Ixigo, Cleartrip, BookMyShow, Urban Company, Amazon, etc.)
+ * - Unknown / sideloaded APKs show a strong warning first (user can override ONLY if amount <= limit!)
+ * - HARD CAP (default ₹5,000, configurable by family): ALWAYS refuses when amount > limit!
+ * - Blocks P2P person-to-person money transfers (allows only verified biller/checkout payments!)
+ * - 3-minute no-auto-retry guard (prevents double-payments)
+ * - Never stores or touches physical ATM/UPI PINs
  */
 object SafeCardPaymentEngine {
 
@@ -42,24 +52,49 @@ object SafeCardPaymentEngine {
         } ?: cards.first()
     }
 
-    /** Returns null if payment is ALLOWED, or a clear Bengali/English block reason if refused! */
-    fun checkSafetyGate(
-        packageName: String,
+    /**
+     * Evaluates all dynamic safety gates in order:
+     * 1. Hard-blocked password/ID apps -> NEVER
+     * 2. P2P person-to-person money transfers -> NEVER
+     * 3. Spending Cap (`amount > maxLimitRs`) -> HARD BLOCK (cannot be overridden by voice!)
+     * 4. Duplicate retry within 3 min -> HARD BLOCK
+     * 5. Unknown/sideloaded APK -> WARN first (user can override ONLY when amount <= maxLimitRs!)
+     */
+    fun evaluateGate(
+        trust: AppTrustReport,
         amountRs: Int?,
         maxLimitRs: Int,
+        isP2PTransfer: Boolean = false,
+        userOverrodeWarning: Boolean = false,
         nowMs: Long = System.currentTimeMillis()
-    ): String? {
-        if (!OfficialSourceWhitelist.isTrustedPackageForPayment(packageName)) {
-            return "নিরাপত্তার জন্য শুধু অফিসিয়াল অ্যাপে কার্ড বসানো যায়। এই অ্যাপটি ($packageName) whitelist-এ নেই।"
+    ): PaymentGateDecision {
+        if (trust.level == AppTrustLevel.HARD_BLOCKED) {
+            return PaymentGateDecision.HardBlocked(trust.reason)
         }
+        if (isP2PTransfer) {
+            return PaymentGateDecision.HardBlocked(
+                "নিরাপত্তার জন্য অন্য কাউকে সরাসরি টাকা পাঠানো (Send Money / P2P) আমি করি না। শুধু ভেরিফায়েড বিল বা অর্ডার পেমেন্টে সাহায্য করি।"
+            )
+        }
+        // HARD SPENDING CAP — CANNOT be overridden even if user insists!
         if (amountRs != null && amountRs > maxLimitRs) {
-            return "এই পেমেন্টটি (₹$amountRs) আপনার সেট করা সীমা (₹$maxLimitRs)-র বেশি! নিরাপত্তার জন্য অটো-পে করছি না — ফ্যামিলির সাথে কথা বলুন।"
+            return PaymentGateDecision.HardBlocked(
+                "এই পেমেন্টটি (₹$amountRs) আপনার সেট করা সীমা (₹$maxLimitRs)-র বেশি! আমি এটি করতে পারব না — দয়া করে নিজে পেমেন্টটি সম্পন্ন করুন।"
+            )
         }
-        val key = "$packageName:${amountRs ?: -1}"
+        val key = "${trust.packageName}:${amountRs ?: -1}"
         if (key == lastAttemptKey && (nowMs - lastAttemptMs) < RETRY_COOLDOWN_MS) {
-            return "এই একই পেমেন্ট একটু আগেই চেষ্টা করা হয়েছে। ডাবল পেমেন্ট এড়াতে নিজে থেকে আবার চেষ্টা করছি না!"
+            return PaymentGateDecision.HardBlocked(
+                "এই একই পেমেন্ট একটু আগেই চেষ্টা করা হয়েছে। ডাবল পেমেন্ট এড়াতে নিজে থেকে আবার চেষ্টা করছি না!"
+            )
         }
-        return null
+        if (!trust.isTrusted && !userOverrodeWarning) {
+            val amtNote = amountRs?.let { " (₹$it)" }.orEmpty()
+            return PaymentGateDecision.NeedsWarningOverride(
+                "সাবধান! ${trust.reason} এই অ্যাপে$amtNote কার্ড বসানো ঝুঁকিপূর্ণ হতে পারে। তবুও কি এগিয়ে যাব? Yes বা No বলুন।"
+            )
+        }
+        return PaymentGateDecision.Allowed
     }
 
     fun recordAttempt(packageName: String, amountRs: Int?, nowMs: Long = System.currentTimeMillis()) {

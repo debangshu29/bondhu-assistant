@@ -14,6 +14,7 @@ import com.bondhu.assistant.actions.FamilyAlertHelper
 import com.bondhu.assistant.actions.LocalBnTranslator
 import com.bondhu.assistant.actions.OfflineCommand
 import com.bondhu.assistant.actions.OfflineIntentMatcher
+import com.bondhu.assistant.actions.PaymentGateDecision
 import com.bondhu.assistant.actions.PhoneActions
 import com.bondhu.assistant.actions.PlannedCardFieldFill
 import com.bondhu.assistant.actions.PlannedFieldFill
@@ -34,6 +35,7 @@ import com.bondhu.assistant.model.EmergencyContact
 import com.bondhu.assistant.model.LanguagePref
 import com.bondhu.assistant.model.PendingConfirmation
 import com.bondhu.assistant.notifications.MessageInbox
+import com.bondhu.assistant.privacy.AppLegitimacyChecker
 import com.bondhu.assistant.privacy.OfficialSourceWhitelist
 import com.bondhu.assistant.privacy.PrivacyGatekeeper
 import com.bondhu.assistant.privacy.ScamCheckResult
@@ -432,6 +434,10 @@ class BondhuEngine(private val appContext: Context) {
                 logsStore.logActivity("Offline card fill ($filled field(s)) on $appLabel — never sent to AI", "PRIVACY")
                 respond("$appLabel-এ কার্ডের তথ্য অফলাইনে বসিয়ে দিয়েছি ($filled টি ঘর)। OTP এলে আমি চুপচাপ জানাব — আপনি বললে তবেই বসাব।")
             }
+            action.startsWith("OVERRIDE_CARD_PAY:") -> {
+                val hint = action.removePrefix("OVERRIDE_CARD_PAY:")
+                handlePayWithCard(hint, userOverrodeWarning = true)
+            }
             action == "CASH_SELECT_CONFIRMED" -> {
                 val svc = BondhuAccessibilityService.instance
                 val tapped = svc?.tapLabelOnCurrentScreen("cash on delivery")?.first == true ||
@@ -630,6 +636,30 @@ class BondhuEngine(private val appContext: Context) {
         respond("$openMsg '${plan.searchText}' সার্চ করছি (স্ক্রিনেই দেখতে পাবেন)।$tail$helperNote")
     }
 
+    /** Phase 4: Lists ALL available payment options (Wallet / Card / Cash) + verifies delivery address! */
+    private fun handleListPaymentOptions() {
+        val svc = BondhuAccessibilityService.instance
+        if (svc == null) {
+            respond("পেমেন্ট অপশন দেখতে Family Setup → Auto-Tap Helper চালু করুন।")
+            return
+        }
+        val local = svc.captureLocalOnlyScreenElements()
+        if (local == null) {
+            respond("এই পেমেন্ট স্ক্রিনটি নিরাপত্তা কারণে লক করা আছে।")
+            return
+        }
+        val (pkg, els) = local
+        val report = CheckoutFeeInspector.inspect(els.joinToString("\n") { it.label })
+        val trust = AppLegitimacyChecker.evaluate(appContext, pkg)
+        if (report.isP2PTransferScreen) {
+            logsStore.logActivity("Blocked P2P transfer screen on ${trust.appLabel}", "PRIVACY")
+            respond("নিরাপত্তার জন্য অন্য কাউকে সরাসরি টাকা পাঠানো (Send Money / P2P) আমি করি না। শুধু ভেরিফায়েড বিল বা অর্ডার পেমেন্টে সাহায্য করি।")
+            return
+        }
+        val trustNote = if (!trust.isTrusted) " (সতর্কতা: এই অ্যাপটি Play Store থেকে ইনস্টল করা নয়!) " else ""
+        respond(trustNote + report.buildOptionsPrompt(trust.appLabel), openFollowUp = true)
+    }
+
     /** Phase 4: Checks checkout fees 100% locally before choosing Cash vs Card! */
     private fun handleCheckCheckoutFees() {
         val svc = BondhuAccessibilityService.instance
@@ -644,16 +674,15 @@ class BondhuEngine(private val appContext: Context) {
         }
         val (pkg, els) = local
         val report = CheckoutFeeInspector.inspect(els.joinToString("\n") { it.label })
-        val appName = OfficialSourceWhitelist.friendlyNameForPackage(pkg)
+        val trust = AppLegitimacyChecker.evaluate(appContext, pkg)
         if (report.hasExtraCashFee) {
-            respond(report.buildWarningMessage(appName))
+            respond(report.buildWarningMessage(trust.appLabel), openFollowUp = true)
         } else {
-            val totalStr = report.totalAmountRs?.let { "মোট ₹$it। " }.orEmpty()
-            respond("$appName-এ কোনো অতিরিক্ত Cash/COD ফি দেখা যাচ্ছে না। ${totalStr}বলুন 'Pay with cash' বা 'Pay with card'।")
+            respond(report.buildOptionsPrompt(trust.appLabel), openFollowUp = true)
         }
     }
 
-    private fun handlePayWithCash() {
+    private fun handlePayWithCash(allowExtraFee: Boolean) {
         val svc = BondhuAccessibilityService.instance
         if (svc == null) {
             respond("Cash বেছে নিতে Family Setup → Auto-Tap Helper চালু করুন।")
@@ -666,22 +695,26 @@ class BondhuEngine(private val appContext: Context) {
         }
         val (pkg, els) = local
         val report = CheckoutFeeInspector.inspect(els.joinToString("\n") { it.label })
-        val appName = OfficialSourceWhitelist.friendlyNameForPackage(pkg)
-        pendingCashAppName = appName
-        if (report.hasExtraCashFee) {
-            // MANDATORY Phase 4 fee warning BEFORE picking Cash!
-            respond(report.buildWarningMessage(appName), openFollowUp = true)
+        val trust = AppLegitimacyChecker.evaluate(appContext, pkg)
+        pendingCashAppName = trust.appLabel
+        if (report.hasExtraCashFee && !allowExtraFee) {
+            // MANDATORY Phase 4 fee warning BEFORE picking Cash — user can still reply "Cash is okay"!
+            respond(report.buildWarningMessage(trust.appLabel), openFollowUp = true)
             return
         }
+        val addrNote = report.deliveryAddressHint?.let { " ডেলিভারি ঠিকানা: '$it'।" }.orEmpty()
+        val feeNote = if (report.hasExtraCashFee && allowExtraFee) {
+            " (অতিরিক্ত ${report.codExtraFeeRs?.let { "₹$it" } ?: "ফি"} সহ)"
+        } else ""
         val totalStr = report.totalAmountRs?.let { " (₹$it)" }.orEmpty()
         askConfirm(
-            prompt = "$appName-এ Cash on Delivery$totalStr বেছে নেব? Yes বা No বলুন।",
+            prompt = "${trust.appLabel}-এ Cash on Delivery$totalStr$feeNote বেছে নেব?$addrNote Yes বা No বলুন।",
             action = "CASH_SELECT_CONFIRMED",
             label = "Choose Cash"
         )
     }
 
-    private fun handlePayWithCard(cardHint: String) {
+    private fun handlePayWithCard(cardHint: String, userOverrodeWarning: Boolean) {
         val svc = BondhuAccessibilityService.instance
         if (svc == null) {
             respond("কার্ড বসানোর জন্য Family Setup → Auto-Tap Helper চালু করুন।")
@@ -700,16 +733,31 @@ class BondhuEngine(private val appContext: Context) {
         }
         val (pkg, els) = local
         val report = CheckoutFeeInspector.inspect(els.joinToString("\n") { it.label })
-        val safetyBlock = SafeCardPaymentEngine.checkSafetyGate(
-            packageName = pkg,
+        val trust = AppLegitimacyChecker.evaluate(appContext, pkg)
+        val decision = SafeCardPaymentEngine.evaluateGate(
+            trust = trust,
             amountRs = report.totalAmountRs,
-            maxLimitRs = prefs.maxPaymentLimitRs
+            maxLimitRs = prefs.maxPaymentLimitRs,
+            isP2PTransfer = report.isP2PTransferScreen,
+            userOverrodeWarning = userOverrodeWarning
         )
-        if (safetyBlock != null) {
-            logsStore.logActivity("Blocked auto-card pay on $pkg: limit/whitelist/retry", "PRIVACY")
-            FamilyAlertHelper.postLocalAlert(appContext, "Bondhu Payment Stopped", safetyBlock)
-            respond(safetyBlock)
-            return
+        when (decision) {
+            is PaymentGateDecision.HardBlocked -> {
+                logsStore.logActivity("Blocked payment on ${trust.appLabel}: ${decision.reason.take(60)}", "PRIVACY")
+                FamilyAlertHelper.postLocalAlert(appContext, "Bondhu Payment Stopped", decision.reason)
+                respond(decision.reason)
+                return
+            }
+            is PaymentGateDecision.NeedsWarningOverride -> {
+                logsStore.logActivity("Unknown-source warning on ${trust.appLabel} (${trust.installerSource})", "PRIVACY")
+                askConfirm(
+                    prompt = decision.warning,
+                    action = "OVERRIDE_CARD_PAY:$cardHint",
+                    label = "Confirm Payment"
+                )
+                return
+            }
+            PaymentGateDecision.Allowed -> { /* proceed safely below */ }
         }
         val plan = SafeCardPaymentEngine.planCardFill(els, chosen)
         if (plan.isEmpty()) {
@@ -719,11 +767,11 @@ class BondhuEngine(private val appContext: Context) {
         pendingCardFillPlan = plan
         pendingCardPayPkg = pkg
         pendingCardPayAmount = report.totalAmountRs
-        val appName = OfficialSourceWhitelist.friendlyNameForPackage(pkg)
         val amtText = report.totalAmountRs?.let { " ₹$it দিতে" } ?: ""
+        val addrNote = report.deliveryAddressHint?.let { " ডেলিভারি ঠিকানা: '$it'।" }.orEmpty()
         val masked = SafeCardPaymentEngine.maskedCardSummary(chosen)
         askConfirm(
-            prompt = "$appName-এ$amtText $masked কার্ডের তথ্য অফলাইনে বসাব? (কোনো তথ্য AI-তে যাবে না, OTP এলে আগে জিজ্ঞেস করব!) Yes বা No বলুন।",
+            prompt = "${trust.appLabel}-এ$amtText $masked কার্ডের তথ্য অফলাইনে বসাব?$addrNote (কোনো তথ্য AI-তে যাবে না, OTP এলে আগে জিজ্ঞেস করব!) Yes বা No বলুন।",
             action = "CARD_FILL_CONFIRMED",
             label = "Fill $masked"
         )
@@ -967,8 +1015,10 @@ class BondhuEngine(private val appContext: Context) {
                 }
             }
             OfflineCommand.CheckCheckoutFees -> handleCheckCheckoutFees()
-            OfflineCommand.PayWithCash -> handlePayWithCash()
-            is OfflineCommand.PayWithCard -> handlePayWithCard(cmd.cardHint)
+            OfflineCommand.ListPaymentOptions -> handleListPaymentOptions()
+            OfflineCommand.PayWithCash -> handlePayWithCash(allowExtraFee = false)
+            OfflineCommand.ForcePayCash -> handlePayWithCash(allowExtraFee = true)
+            is OfflineCommand.PayWithCard -> handlePayWithCard(cmd.cardHint, userOverrodeWarning = false)
             is OfflineCommand.BillOrServiceShortcut -> handleBillOrServiceShortcut(cmd.category)
             is OfflineCommand.ScrollScreen -> {
                 val svc = BondhuAccessibilityService.instance

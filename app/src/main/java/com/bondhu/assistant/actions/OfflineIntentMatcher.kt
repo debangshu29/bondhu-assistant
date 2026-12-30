@@ -28,8 +28,10 @@ sealed class OfflineCommand {
     data class AlertFamily(val reason: String) : OfflineCommand()
     data class SmartAppSearch(val appName: String, val query: String) : OfflineCommand()
     data object CheckCheckoutFees : OfflineCommand()
+    data object ListPaymentOptions : OfflineCommand()
     data class PayWithCard(val cardHint: String) : OfflineCommand()
     data object PayWithCash : OfflineCommand()
+    data object ForcePayCash : OfflineCommand()
     data class BillOrServiceShortcut(val category: String) : OfflineCommand()
     data object CallFamily : OfflineCommand()
     data object CallNextFamily : OfflineCommand()
@@ -74,9 +76,15 @@ object OfflineIntentMatcher {
             return OfflineCommand.StopSpeakingOrCancel
         }
 
-        // Phase 4: Checkout fee check, Cash vs Card payment, Bills & Gas/Cab shortcuts
+        // Phase 4: Payment options discovery, Checkout fee check, Cash (with fee override) vs Card, Bills & Gas/Cab
+        if (hasAny(t, "payment option", "how can i pay", "how to pay", "check payment", "pay options", "পেমেন্ট অপশন", "কীভাবে পেমেন্ট")) {
+            return OfflineCommand.ListPaymentOptions
+        }
         if (hasAny(t, "check fee", "check fees", "cod fee", "cash fee", "extra fee", "checkout check", "ক্যাশ ফি", "কত ফি")) {
             return OfflineCommand.CheckCheckoutFees
+        }
+        if (hasAny(t, "cash is okay", "pay cash anyway", "still pay cash", "no pay via cash", "no pay cash", "extra fee is okay", "fine pay cash", "তবুও ক্যাশ", "ক্যাশেই দাও", "অতিরিক্ত ফি ঠিক আছে")) {
+            return OfflineCommand.ForcePayCash
         }
         if (hasAny(t, "pay with cash", "pay by cash", "pay via cash", "cash on delivery", "pay on delivery", "choose cash", "ক্যাশে দাও", "ক্যাশ অন ডেলিভারি") || t == "cod") {
             return OfflineCommand.PayWithCash
