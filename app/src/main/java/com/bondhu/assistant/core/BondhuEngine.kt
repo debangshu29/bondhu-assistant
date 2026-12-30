@@ -101,6 +101,7 @@ class BondhuEngine(private val appContext: Context) {
     private var autopilotChecklist: String = ""
     private var autopilotLastAskedQuestion: String = ""
     private var autopilotLastUserReply: String = ""
+    private var autopilotAddApproved: Boolean = false
     private val autopilotHistory = CopyOnWriteArrayList<String>()
     private val autopilotNotebook = CopyOnWriteArrayList<String>()
     private var autopilotWaitingForAnswer: Boolean = false
@@ -339,6 +340,7 @@ class BondhuEngine(private val appContext: Context) {
         autopilotChecklist = ""
         autopilotLastAskedQuestion = ""
         autopilotLastUserReply = ""
+        autopilotAddApproved = false
         autopilotHistory.clear()
         autopilotNotebook.clear()
         autopilotWaitingForAnswer = false
@@ -830,6 +832,24 @@ class BondhuEngine(private val appContext: Context) {
                     is VisionAction.TapMark -> {
                         val el = svc.getElementByIndex(act.mark)
                         val label = el?.label.orEmpty().ifBlank { act.reason }
+                        if (VisionAgentProtocol.isAddToCartAction(label, act.reason) && !autopilotAddApproved) {
+                            autopilotLastAskedQuestion = "Should I add '${label.take(45)}' to your cart? Yes or No."
+                            autopilotWaitingForAnswer = true
+                            _ui.update { it.copy(activeTaskSummary = "") }
+                            logsStore.logActivity("S$stepNum: Asked before Add '${label.take(35)}'", "SAFETY")
+                            respond(
+                                if (prefs.languagePref == LanguagePref.ENGLISH_ONLY) {
+                                    "Should I add '${label.take(45)}' to your cart? Yes or No."
+                                } else {
+                                    "'${label.take(45)}' কার্টে যোগ করব? Yes বা No বলুন।"
+                                },
+                                openFollowUp = true
+                            )
+                            return@launch
+                        }
+                        if (VisionAgentProtocol.isAddToCartAction(label, act.reason)) {
+                            autopilotAddApproved = false // consume one-time approval immediately
+                        }
                         if (VisionAgentProtocol.isRiskyLabel(label) || VisionAgentProtocol.isRiskyLabel(act.reason)) {
                             autopilotWaitingForAnswer = true
                             _ui.update { it.copy(activeTaskSummary = "") }
@@ -942,6 +962,7 @@ class BondhuEngine(private val appContext: Context) {
                         autopilotChecklist = ""
                         autopilotLastAskedQuestion = ""
                         autopilotLastUserReply = ""
+                        autopilotAddApproved = false
                         autopilotHistory.clear()
                         autopilotNotebook.clear()
                         autopilotWaitingForAnswer = false
@@ -1300,19 +1321,41 @@ class BondhuEngine(private val appContext: Context) {
                 return@launch
             }
 
-            // Step 2.2: If Vision Agent paused to ask a question, seamlessly RESUME the same multi-step goal!
+            // Step 2.2: If Vision Agent paused to ask a question, either resume OR cleanly break out on new app/stop!
             if (autopilotWaitingForAnswer && autopilotGoal.isNotBlank() && _ui.value.pendingConfirmation == null) {
                 val low = trimmed.lowercase()
-                if (low in setOf("stop", "cancel", "no stop", "থামো", "বাদ দাও", "বন্ধ করো")) {
+                if (low in setOf("stop", "cancel", "no stop", "থামো", "বাদ দাও", "বন্ধ করো") ||
+                    VisionAgentProtocol.isDoneNothingElse(trimmed)
+                ) {
                     stopAll()
-                    speaker.speak("ঠিক আছে, থেমে গেছি।")
+                    respond(
+                        if (prefs.languagePref == LanguagePref.ENGLISH_ONLY) "Okay, I've stopped. Let me know whenever you need anything else."
+                        else "ঠিক আছে, রেখে দিলাম। আবার দরকার হলে বলবেন।"
+                    )
                     return@launch
                 }
-                autopilotWaitingForAnswer = false
-                autopilotLastUserReply = trimmed
-                autopilotHistory.add("User answered: \"$trimmed\"")
-                startAutopilotLoop(autopilotGoal, resume = true)
-                return@launch
+                if (VisionAgentProtocol.isNewTaskOrAppSwitch(trimmed)) {
+                    // Break OUT of the old trapped goal while keeping ConversationMemory intact!
+                    logsStore.logActivity("Switched task from old goal -> ${trimmed.take(50)}", "VISION")
+                    autopilotGoal = ""
+                    autopilotChecklist = ""
+                    autopilotLastAskedQuestion = ""
+                    autopilotLastUserReply = ""
+                    autopilotAddApproved = false
+                    autopilotHistory.clear()
+                    autopilotNotebook.clear()
+                    autopilotWaitingForAnswer = false
+                    // Fall through to handle the new command freshly!
+                } else {
+                    autopilotWaitingForAnswer = false
+                    autopilotLastUserReply = trimmed
+                    if (VisionAgentProtocol.isExplicitAddApproval(trimmed)) {
+                        autopilotAddApproved = true
+                    }
+                    autopilotHistory.add("User answered: \"$trimmed\"")
+                    startAutopilotLoop(autopilotGoal, resume = true)
+                    return@launch
+                }
             }
 
             // Step 2.5: Phase 4 Smart Pre-Search Clarification reply ("no, just laptop" or "HP under 40k")

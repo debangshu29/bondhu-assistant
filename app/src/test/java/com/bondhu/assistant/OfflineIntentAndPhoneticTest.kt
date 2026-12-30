@@ -977,4 +977,34 @@ class OfflineIntentAndPhoneticTest {
         assertTrue(PrivacyGatekeeper.isBlockedPackage("com.infrasoft.uboi.unionease"))
         assertTrue(PrivacyGatekeeper.isBlockedPackage("com.uboi.vyom"))
     }
+
+    @Test
+    fun v320TaskSwitchTrapAddGuardAndIndianCartFeeTips() {
+        // Task-switch & polite exit detection (breaks out of trapped old goals!)
+        assertTrue(VisionAgentProtocol.isNewTaskOrAppSwitch("go to Blinkit"))
+        assertTrue(VisionAgentProtocol.isNewTaskOrAppSwitch("change app and search there"))
+        assertTrue(VisionAgentProtocol.isNewTaskOrAppSwitch("অন্য অ্যাপ খোলো"))
+        assertTrue(!VisionAgentProtocol.isNewTaskOrAppSwitch("check fees"))
+        assertTrue(!VisionAgentProtocol.isNewTaskOrAppSwitch("yes"))
+        assertTrue(VisionAgentProtocol.isDoneNothingElse("আর কিছু চাই না, রেখে দিন"))
+        assertTrue(VisionAgentProtocol.isDoneNothingElse("nothing else thanks"))
+
+        // Add-to-cart permission gate (never silently tap Add without user approval!)
+        assertTrue(VisionAgentProtocol.isAddToCartAction("Add", "add ice cream"))
+        assertTrue(VisionAgentProtocol.isAddToCartAction("Add to cart", "cart"))
+        assertTrue(!VisionAgentProtocol.isAddToCartAction("Add new address", "address"))
+        assertTrue(!VisionAgentProtocol.isAddToCartAction("Apply", "add filter"))
+        assertTrue(VisionAgentProtocol.isExplicitAddApproval("হ্যাঁ"))
+        assertTrue(VisionAgentProtocol.isExplicitAddApproval("yes add it"))
+        assertTrue(!VisionAgentProtocol.isExplicitAddApproval("show me more options"))
+
+        // Smart Indian handling/small-cart fee + free-delivery threshold advice
+        val cartReport = CheckoutFeeInspector.inspect("Cart Total ₹90\nSmall cart fee ₹30\nAdd ₹60 more for free delivery")
+        assertEquals(30, cartReport.smallCartFeeRs)
+        assertEquals(60, cartReport.freeDeliveryShortfallRs)
+        val advice = cartReport.smartFeeAdvice().orEmpty()
+        assertTrue(advice.contains("₹30"))
+        assertTrue(advice.contains("₹60"))
+        assertTrue(advice.contains("another app"))
+    }
 }

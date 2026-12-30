@@ -544,21 +544,29 @@ class BondhuAccessibilityService : AccessibilityService() {
                 typed = node.performAction(AccessibilityNodeInfo.ACTION_PASTE)
                 if (prev != null) {
                     mainHandler.postDelayed({
-                        try { cm.setPrimaryClip(prev) } catch (_: Exception) {}
+                        try {
+                            cm.setPrimaryClip(prev)
+                        } catch (e: Exception) {
+                            android.util.Log.w("BondhuA11y", "Clipboard restore skipped: ${e.javaClass.simpleName}")
+                        }
                     }, 350L)
                 }
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                android.util.Log.w("BondhuA11y", "Clipboard paste fallback failed: ${e.javaClass.simpleName}")
             }
         }
         if (!typed) return false
 
         if (submit) {
-            try {
-                Thread.sleep(250L)
-            } catch (_: InterruptedException) {
-            }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                node.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
+                // Non-blocking postDelayed instead of Thread.sleep(250L)!
+                mainHandler.postDelayed({
+                    try {
+                        node.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
+                    } catch (e: Exception) {
+                        android.util.Log.w("BondhuA11y", "IME Enter failed: ${e.javaClass.simpleName}")
+                    }
+                }, 220L)
             }
         }
         return true

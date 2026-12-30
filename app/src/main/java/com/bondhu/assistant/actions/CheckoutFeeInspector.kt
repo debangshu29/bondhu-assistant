@@ -10,6 +10,8 @@ data class CheckoutFeeReport(
     val deliveryAddressHint: String?,
     val hasExtraCashFee: Boolean,
     val feeReason: String,
+    val smallCartFeeRs: Int? = null,
+    val freeDeliveryShortfallRs: Int? = null,
     val isVerifiedBillScreen: Boolean,
     val isP2PTransferScreen: Boolean
 ) {
@@ -18,6 +20,16 @@ data class CheckoutFeeReport(
         if (hasCardOption) add("Card (ATM/Credit)")
         if (hasCashOption) add("Cash on Delivery")
         if (hasUpiOption) add("UPI")
+    }
+
+    fun smartFeeAdvice(): String? {
+        val fee = smallCartFeeRs ?: codExtraFeeRs ?: return null
+        if (fee <= 0) return null
+        return if (freeDeliveryShortfallRs != null && freeDeliveryShortfallRs > 0) {
+            "Extra fee of ₹$fee detected. Add ₹$freeDeliveryShortfallRs more to waive it, or ask me to check another app!"
+        } else {
+            "Extra fee of ₹$fee detected on this small cart — you can add more items to reduce it or ask me to check another app!"
+        }
     }
 
     fun buildOptionsPrompt(appName: String): String {
@@ -58,7 +70,13 @@ object CheckoutFeeInspector {
     )
     private val FALLBACK_RS_REGEX = Regex("""(?i)(?:₹|rs\.?|inr)\s*([\d,]+(?:\.\d{1,2})?)""")
     private val COD_FEE_REGEX = Regex(
-        """(?i)(cash\s+handling\s+fee|cod\s+(?:fee|charge|charges)|cash\s+on\s+delivery\s+(?:fee|charge)|pay\s+on\s+delivery\s+fee|convenience\s+fee|handling\s+fee|platform\s+fee)\D{0,20}(?:₹|rs\.?|inr)?\s*(\d{1,4})"""
+        """(?i)(cash\s+handling\s+fee|cod\s+(?:fee|charge|charges)|cash\s+on\s+delivery\s+(?:fee|charge)|pay\s+on\s+delivery\s+fee|convenience\s+fee|handling\s+fee|platform\s+fee|small\s+cart\s+fee)\D{0,20}(?:₹|rs\.?|inr)?\s*(\d{1,4})"""
+    )
+    private val SMALL_CART_FEE_REGEX = Regex(
+        """(?i)(?:small\s+cart\s+fee|handling\s+(?:fee|charge)|delivery\s+fee)\D{0,18}(?:₹|rs\.?|inr)\s*(\d{1,4})"""
+    )
+    private val FREE_DELIVERY_SHORTFALL_REGEX = Regex(
+        """(?i)add\s+(?:items?\s+worth\s+)?(?:₹|rs\.?|inr)\s*(\d{1,4})\s+more\s+(?:for|to\s+get|to\s+unlock)\s+free\s+delivery"""
     )
     private val COD_FEE_GENERIC_REGEX = Regex(
         """(?i)(extra\s+fee\s+for\s+(?:cod|cash)|additional\s+charge\s+for\s+cash|cod\s+fee\s+applicable|cash\s+handling\s+charge)"""
@@ -105,6 +123,8 @@ object CheckoutFeeInspector {
 
         val isP2P = P2P_BLOCK_CUES.any { low.contains(it) }
         val isBill = !isP2P && VERIFIED_BILL_CUES.count { low.contains(it) } >= 1
+        val smallCartFee = SMALL_CART_FEE_REGEX.find(clean)?.groupValues?.get(1)?.toIntOrNull()
+        val shortfall = FREE_DELIVERY_SHORTFALL_REGEX.find(clean)?.groupValues?.get(1)?.toIntOrNull()
 
         return CheckoutFeeReport(
             totalAmountRs = total,
@@ -116,6 +136,8 @@ object CheckoutFeeInspector {
             deliveryAddressHint = addressHint,
             hasExtraCashFee = hasExtra,
             feeReason = if (feeReason.isNotBlank()) feeReason else if (hasExtra) "extra Cash/COD fee" else "",
+            smallCartFeeRs = smallCartFee,
+            freeDeliveryShortfallRs = shortfall,
             isVerifiedBillScreen = isBill,
             isP2PTransferScreen = isP2P
         )

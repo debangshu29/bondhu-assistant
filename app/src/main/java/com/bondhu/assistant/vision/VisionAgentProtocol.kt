@@ -77,6 +77,41 @@ object VisionAgentProtocol {
         ).any { low.contains(it) }
     }
 
+    /** Detects when user is asking to switch apps / start a brand-new task (must break out of old goal!). */
+    fun isNewTaskOrAppSwitch(text: String): Boolean {
+        val low = text.trim().lowercase()
+        return listOf(
+            "change app", "switch app", "switch to", "other app", "another app", "different app",
+            "go to ", "open ", "check ", "try ", "instead go", "leave this", "close this",
+            "অন্য অ্যাপ", "অ্যাপ বদলাও", "অ্যাপ চেঞ্জ", "অন্যটা দেখো", "খোলো", "ওপেন"
+        ).any { low.contains(it) } && !low.startsWith("check fee") && !low.startsWith("check coupon")
+    }
+
+    /** Detects polite "done / nothing else" replies so Bondhu exits cleanly without nagging. */
+    fun isDoneNothingElse(text: String): Boolean {
+        val low = text.trim().lowercase()
+        return listOf(
+            "nothing else", "no thanks", "don't want anything", "that's all", "leave it", "i'm done",
+            "রেখে দিন", "আর কিছু না", "আর কিছু চাই না", "আর কিছু লাগবে না", "থাক", "কাজ শেষ"
+        ).any { low.contains(it) }
+    }
+
+    /** Detects "Add" / "Add to cart" taps so Bondhu NEVER silently adds items without permission! */
+    fun isAddToCartAction(label: String, reason: String): Boolean {
+        val l = label.trim().lowercase()
+        val r = reason.trim().lowercase()
+        if (l.contains("address") || r.contains("address") || l.contains("add new") || r.contains("add filter")) return false
+        return l == "add" || l.startsWith("add ") || l.contains("add to cart") || l.contains("add item") ||
+            r.contains("add to cart") || r == "add item" || (r.startsWith("add ") && !r.contains("additional"))
+    }
+
+    /** Detects explicit user approval to add an item ("Yes", "হ্যাঁ", "add it", "add to cart"). */
+    fun isExplicitAddApproval(reply: String): Boolean {
+        val low = reply.trim().lowercase()
+        return low in setOf("yes", "yes please", "ok", "okay", "sure", "add it", "add", "হ্যাঁ", "হাঁ", "আচ্ছা", "যোগ করো", "অ্যাড করো", "ঠিক আছে") ||
+            low.contains("add it") || low.contains("add that") || low.contains("yes add") || low.contains("হ্যাঁ অ্যাড") || low.contains("যোগ করো")
+    }
+
     /** Native Gemini JSON Schema — eliminates brittle plain-text truncation & parsing bugs! */
     fun buildVisionResponseSchemaJson(): JSONObject = JSONObject().apply {
         put("type", "OBJECT")
@@ -137,6 +172,8 @@ object VisionAgentProtocol {
         - POPUPS & EXACT MATCH: Dismiss popups/ads/Skip first. Never pick a wrong model (iPhone 18 Pro != iPhone 16). Broad items ("cake", "pizza", "shawarma" without brand/flavour/size) -> search first, then ASK_USER with 2-3 real options!
         - REQUIRED FIELDS PER ACTION: OPEN_APP -> fill "app_name". TAP_MARK -> fill "mark" (>0) + "reason". TYPE_SEARCH/TYPE -> fill "mark" + "text". SCROLL -> fill "direction". WAIT -> fill "seconds" (1-4). ASK_USER/DONE -> fill "message". REFUSE -> fill "reason".
         - DEEP COMPARE & COUPONS: Apply Sort/Filter first, scroll 2-4 screens, save candidates in "note", check Cart/View Coupons for real final price; for cross-app comparisons check 2-4 installed apps in NOTEBOOK then present winners via ASK_USER.
+        - INDIAN CART FEES & PRICE ACCURACY: Always read the EXACT payable ₹ price (never confuse member/strikethrough MRP like ₹87 vs ₹90!). If a cart shows ANY handling fee, small-cart fee, or delivery fee, state the exact ₹ fee AND suggest BOTH: (a) how much ₹ more to add to waive the fee, OR (b) checking another installed app!
+        - NEVER ADD WITHOUT ASKING: NEVER tap "Add" / "Add to Cart" or pick an item over the user's stated ₹ budget without calling ASK_USER with the exact item name, size, and ₹ price first!
         - NO LOOPS & MEMORY: Read CONVERSATION_MEMORY, RECENT_CANDIDATES_REMEMBERED, LAST_ACTION, and RECENT_STEPS carefully to resolve "it", "that", "second one", "same item", or "check another app"! After user says Yes/হ্যাঁ, ACT immediately (never repeat the same question!). If user asks to see more options, scroll/search broader. Follow USER_LANGUAGE_PREF ("en" -> English; otherwise warm simple Bengali). Pure general questions -> answer directly via DONE.
     """.trimIndent()
 
