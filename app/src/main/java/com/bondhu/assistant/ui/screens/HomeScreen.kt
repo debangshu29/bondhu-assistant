@@ -417,9 +417,17 @@ fun HomeScreen(
                     Column {
                         Text("Messages", style = MaterialTheme.typography.titleMedium, color = BondhuColors.Ink)
                         Text(
-                            text = if (snapshot.unreadMessageCount > 0) "${snapshot.unreadMessageCount} new" else "Read aloud",
+                            text = when {
+                                snapshot.scamAlertCount > 0 -> "⚠ ${snapshot.scamAlertCount} scam alert"
+                                snapshot.unreadMessageCount > 0 -> "${snapshot.unreadMessageCount} new"
+                                else -> "Read & Scam Check"
+                            },
                             style = MaterialTheme.typography.labelMedium,
-                            color = if (snapshot.unreadMessageCount > 0) BondhuColors.CalmTeal else BondhuColors.MutedInk,
+                            color = when {
+                                snapshot.scamAlertCount > 0 -> BondhuColors.HelpCoral
+                                snapshot.unreadMessageCount > 0 -> BondhuColors.CalmTeal
+                                else -> BondhuColors.MutedInk
+                            },
                             maxLines = 1
                         )
                     }

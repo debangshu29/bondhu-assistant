@@ -200,7 +200,9 @@ data class IncomingMessageItem(
     val timestampMs: Long,
     val isSensitiveOtpOrBank: Boolean = false,
     val isRead: Boolean = false,
-    val notificationKey: String = ""
+    val notificationKey: String = "",
+    val scamLevel: String = "SAFE",   // "SAFE", "SUSPICIOUS", "SCAM"
+    val scamReason: String = ""
 )
 
 data class AssistantUiSnapshot(
@@ -212,5 +214,6 @@ data class AssistantUiSnapshot(
     val activeTaskSummary: String = "",
     val pendingConfirmation: PendingConfirmation? = null,
     val isFloatingActive: Boolean = false,
-    val unreadMessageCount: Int = 0
+    val unreadMessageCount: Int = 0,
+    val scamAlertCount: Int = 0
 )

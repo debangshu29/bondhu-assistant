@@ -12,8 +12,8 @@ android {
         applicationId = "com.bondhu.assistant"
         minSdk = 26
         targetSdk = 35
-        versionCode = 17
-        versionName = "0.8.2-scroll-and-banking"
+        versionCode = 18
+        versionName = "0.9.0-phase3"
 
         vectorDrawables {
             useSupportLibrary = true

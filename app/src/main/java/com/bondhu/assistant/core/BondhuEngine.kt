@@ -9,10 +9,13 @@ import com.bondhu.assistant.accessibility.PendingGoalType
 import com.bondhu.assistant.actions.BilingualConfirm
 import com.bondhu.assistant.actions.ConfirmChoice
 import com.bondhu.assistant.actions.ContactsHelper
+import com.bondhu.assistant.actions.FamilyAlertHelper
 import com.bondhu.assistant.actions.LocalBnTranslator
 import com.bondhu.assistant.actions.OfflineCommand
 import com.bondhu.assistant.actions.OfflineIntentMatcher
 import com.bondhu.assistant.actions.PhoneActions
+import com.bondhu.assistant.actions.PlannedFieldFill
+import com.bondhu.assistant.actions.VaultFormFiller
 import com.bondhu.assistant.actions.WhatsAppHelper
 import com.bondhu.assistant.ai.FreeAiRouter
 import com.bondhu.assistant.data.AppLogsStore
@@ -26,6 +29,10 @@ import com.bondhu.assistant.model.EmergencyContact
 import com.bondhu.assistant.model.LanguagePref
 import com.bondhu.assistant.model.PendingConfirmation
 import com.bondhu.assistant.notifications.MessageInbox
+import com.bondhu.assistant.privacy.PrivacyGatekeeper
+import com.bondhu.assistant.privacy.ScamCheckResult
+import com.bondhu.assistant.privacy.ScamLevel
+import com.bondhu.assistant.privacy.ScamShield
 import com.bondhu.assistant.reminders.ReminderScheduler
 import com.bondhu.assistant.voice.BondhuSpeaker
 import com.bondhu.assistant.voice.GroqWhisperListener
@@ -69,11 +76,33 @@ class BondhuEngine(private val appContext: Context) {
     private var activeContextText: String = ""
     private var expectFollowUpAfterSpeak: Boolean = false
     private var emergencyCallIndex: Int = -1
+    private var pendingFormFillPlan: List<PlannedFieldFill> = emptyList()
 
     init {
         scope.launch {
             MessageInbox.messages.collectLatest { list ->
-                _ui.update { it.copy(unreadMessageCount = list.count { m -> !m.isRead }) }
+                _ui.update {
+                    it.copy(
+                        unreadMessageCount = list.count { m -> !m.isRead },
+                        scamAlertCount = list.count { m -> !m.isRead && m.scamLevel == ScamLevel.SCAM.name }
+                    )
+                }
+            }
+        }
+        // Phase 3: Warn loudly & alert locally whenever an incoming SMS/WhatsApp looks like a SCAM!
+        MessageInbox.onScamDetected = { item ->
+            mainHandler.post {
+                val warn = "সাবধান! ${item.sender} থেকে একটি সন্দেহজনক স্ক্যাম মেসেজ এসেছে (${item.scamReason})। কোনো লিংকে ক্লিক করবেন না বা OTP দেবেন না।"
+                logsStore.logActivity("SCAM WARNING from ${item.sender}: ${item.scamReason}", "PRIVACY")
+                FamilyAlertHelper.postLocalAlert(
+                    appContext,
+                    "⚠ Bondhu Scam Warning (${item.sender})",
+                    "Possible scam detected: ${item.scamReason}. Do NOT click links or share OTP."
+                )
+                val st = _ui.value.state
+                if (st != BondhuState.LISTENING && st != BondhuState.CONFIRMING) {
+                    respond(warn, openFollowUp = false)
+                }
             }
         }
         // Auto-announce incoming safe messages (never OTP/bank!) whenever not actively listening/confirming
@@ -356,6 +385,23 @@ class BondhuEngine(private val appContext: Context) {
                 logsStore.logActivity("WhatsApp ${if (isVideo) "video" else "voice"} call (current chat)", "WHATSAPP")
                 respond(if (ok) "WhatsApp ${if (isVideo) "video" else "voice"} call শুরু করছি।" else "কল বাটনটি খুঁজে পাইনি।")
             }
+            action == "FILL_FORM_CONFIRMED" -> {
+                val svc = BondhuAccessibilityService.instance
+                val plan = pendingFormFillPlan
+                pendingFormFillPlan = emptyList()
+                if (svc == null || plan.isEmpty()) {
+                    respond("ফর্ম পূরণ করার মতো কিছু পাওয়া যায়নি।")
+                    return
+                }
+                var filled = 0
+                for (step in plan) {
+                    if (svc.typeIntoElement(step.elementIndex, step.secretValue)) {
+                        filled++
+                    }
+                }
+                logsStore.logActivity("Filled $filled Vault field(s) offline (never sent to AI)", "PRIVACY")
+                respond("$filled টি ঘর নিরাপদে পূরণ করে দিয়েছি (অফলাইনে)। দয়া করে দেখে নিয়ে নিজে Submit করুন।")
+            }
             else -> respond("Done!")
         }
     }
@@ -463,6 +509,104 @@ class BondhuEngine(private val appContext: Context) {
             text = "Your OTP for login is 482910. Do not share.",
             notificationKey = "test_otp_${System.currentTimeMillis()}",
             replyHandle = null
+        )
+        MessageInbox.addIncoming(
+            appName = "SMS",
+            packageName = "com.bondhu.test",
+            sender = "VK-PWRBIL (Test)",
+            text = "URGENT: Your electricity will be disconnected tonight. Update KYC now: http://bit.ly/pay-now-kyc",
+            notificationKey = "test_scam_${System.currentTimeMillis()}",
+            replyHandle = null
+        )
+    }
+
+    /** Phase 3: Checks any SMS/WhatsApp/link offline first, then verifies via sanitized Free AI! */
+    fun checkScamWithAi(
+        rawText: String,
+        messageId: String? = null,
+        onResult: (ScamCheckResult) -> Unit
+    ) {
+        val offline = ScamShield.analyzeOffline(rawText)
+        onResult(offline)
+        scope.launch {
+            val sanitized = PrivacyGatekeeper.sanitizeForCloud(
+                rawText = rawText,
+                vaultEntries = vaultStore.loadEntries(),
+                emergencyPhone = prefs.emergencyContactPhone
+            )
+            val prompt = ScamShield.buildAiVerificationPrompt(sanitized.sanitizedText)
+            val aiRes = aiRouter.ask(userPrompt = prompt, conversationContext = "")
+            val finalResult = if (aiRes.success) {
+                ScamShield.parseAiVerdict(aiRes.text, offline)
+            } else {
+                offline
+            }
+            if (messageId != null) {
+                MessageInbox.updateScamResult(
+                    id = messageId,
+                    level = finalResult.level,
+                    reason = finalResult.reasons.firstOrNull().orEmpty()
+                )
+            }
+            logsStore.logActivity(
+                "Scam check: ${finalResult.level.name} (${if (finalResult.checkedByAi) "AI" else "Offline"})",
+                "PRIVACY"
+            )
+            if (finalResult.level == ScamLevel.SCAM) {
+                FamilyAlertHelper.postLocalAlert(
+                    appContext,
+                    "⚠ Bondhu Scam Check: SCAM",
+                    finalResult.advice
+                )
+            }
+            onResult(finalResult)
+        }
+    }
+
+    /** Phase 3: Safely matches editable form fields on ANY allowed app against the offline Vault. */
+    fun triggerFillForm() {
+        val svc = BondhuAccessibilityService.instance
+        if (svc == null) {
+            respond("ফর্ম পূরণ করতে Family Setup → Auto-Tap Helper চালু করুন।")
+            return
+        }
+        val snap = svc.captureScreenMap()
+        if (snap == null || snap.elements.isEmpty()) {
+            respond("এই স্ক্রিনে কোনো ফর্ম খুঁজে পাইনি।")
+            return
+        }
+        if (snap.isBlocked) {
+            logsStore.logActivity("Blocked form-fill on payment/banking screen: ${snap.packageName}", "PRIVACY")
+            respond("এটি ব্যাংক বা পেমেন্ট স্ক্রিন — নিরাপত্তার জন্য এখানে অটো-ফিল করছি না।")
+            return
+        }
+        val plan = VaultFormFiller.planFormFill(snap.elements, vaultStore.loadEntries())
+        if (plan.isEmpty()) {
+            respond("এই ফর্মের কোনো ঘরের সাথে Vault-এর তথ্য মেলেনি।")
+            return
+        }
+        pendingFormFillPlan = plan
+        val fieldsSummary = plan.joinToString(", ") { it.safeMask }
+        askConfirm(
+            prompt = "আমি অফলাইনে এই ঘরগুলো পূরণ করতে পারি: $fieldsSummary। পূরণ করব? (Submit করব না!) Yes বা No বলুন।",
+            action = "FILL_FORM_CONFIRMED",
+            label = "Fill ${plan.size} field(s)"
+        )
+    }
+
+    /** Phase 3: Queues a secret-free safety alert to Priority Emergency Contact #1 (always asks Yes/No!). */
+    fun triggerAlertFamily(reason: String) {
+        val primary = emergencyContacts().firstOrNull()
+        if (primary == null) {
+            respond("Family Setup → Emergency Contacts-এ আগে অন্তত একটি নম্বর যোগ করুন।")
+            return
+        }
+        val safeMsg = FamilyAlertHelper.buildSafeFamilyAlertText(reason)
+        FamilyAlertHelper.postLocalAlert(appContext, "Bondhu Family Alert", reason)
+        askConfirm(
+            prompt = "${primary.name}-কে WhatsApp-এ safety alert পাঠাব? Yes বা No বলুন।",
+            action = "WA_SEND:${primary.name}|${primary.phone}|$safeMsg",
+            label = "Alert ${primary.name}"
         )
     }
 
@@ -699,6 +843,26 @@ class BondhuEngine(private val appContext: Context) {
             OfflineCommand.CallFamily -> triggerHelpCallFamily()
             OfflineCommand.CallNextFamily -> triggerCallNextEmergency()
             OfflineCommand.FillOtp -> triggerFillOtp()
+            OfflineCommand.FillForm -> triggerFillForm()
+            is OfflineCommand.AlertFamily -> triggerAlertFamily(cmd.reason)
+            is OfflineCommand.CheckScam -> {
+                val latest = MessageInbox.messages.value.firstOrNull { !it.isSensitiveOtpOrBank }
+                val textToCheck = latest?.text ?: cmd.text
+                if (latest == null) {
+                    onOpenMessagesRequested?.invoke()
+                    respond("কোন মেসেজ বা লিংকটি চেক করতে চান, Messages → Check Scam-এ পেস্ট করুন।")
+                } else {
+                    checkScamWithAi(textToCheck, latest.id) { res ->
+                        if (res.checkedByAi || res.level != ScamLevel.SAFE) {
+                            respond(res.advice)
+                        }
+                    }
+                    val off = ScamShield.analyzeOffline(textToCheck)
+                    if (off.level == ScamLevel.SAFE) {
+                        respond("যাচাই করছি: '${latest.sender}'-এর মেসেজটি AI দিয়ে দেখছি…")
+                    }
+                }
+            }
             is OfflineCommand.CallContactByName -> {
                 val contact = ContactsHelper.findByName(appContext, cmd.query, prefs, vaultStore)
                 if (contact == null) {

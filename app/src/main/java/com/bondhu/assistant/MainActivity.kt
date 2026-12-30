@@ -207,6 +207,13 @@ class MainActivity : FragmentActivity() {
                             )
                         },
                         onTestAutoRead = { engine.simulateTestMessages() },
+                        onCheckScam = { text, msgId, onResult ->
+                            engine.checkScamWithAi(text, msgId, onResult)
+                        },
+                        onAlertFamily = { reason ->
+                            engine.triggerAlertFamily(reason)
+                            screen = AppScreen.HOME
+                        },
                         onQueueReply = { sender, text ->
                             engine.queueWhatsAppReply(sender, text)
                             screen = AppScreen.HOME

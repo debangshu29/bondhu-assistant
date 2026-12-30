@@ -23,6 +23,9 @@ sealed class OfflineCommand {
     data object GoBack : OfflineCommand()
     data object GoHome : OfflineCommand()
     data object PauseHelperForBanking : OfflineCommand()
+    data class CheckScam(val text: String) : OfflineCommand()
+    data object FillForm : OfflineCommand()
+    data class AlertFamily(val reason: String) : OfflineCommand()
     data object CallFamily : OfflineCommand()
     data object CallNextFamily : OfflineCommand()
     data class CallContactByName(val query: String) : OfflineCommand()
@@ -64,6 +67,17 @@ object OfflineIntentMatcher {
         // Cancel / stop commands (checked first!)
         if (t in setOf("stop", "cancel", "no", "থামো", "থাম", "বন্ধ করো", "বাদ দাও", "না থাক", "থাক")) {
             return OfflineCommand.StopSpeakingOrCancel
+        }
+
+        // Phase 3: Scam check, Safe Vault Form-Filling, and Family Alert
+        if (hasAny(t, "fill form", "fill the form", "fill my details", "auto fill", "autofill", "ফর্ম পূরণ", "ফর্ম ভর", "আমার তথ্য বসাও")) {
+            return OfflineCommand.FillForm
+        }
+        if (hasAny(t, "alert family", "warn family", "tell family", "inform family", "ফ্যামিলিকে জানাও", "বাড়িতে জানাও")) {
+            return OfflineCommand.AlertFamily("Asked Bondhu to alert family")
+        }
+        if (hasAny(t, "is this a scam", "is this scam", "check scam", "scam check", "check this link", "check link", "check message", "fraud check", "এটা কি স্ক্যাম", "স্ক্যাম চেক", "ফেক মেসেজ")) {
+            return OfflineCommand.CheckScam(rawOrig)
         }
 
         // OTP helper ("fill otp", "enter otp", "ওটিপি বসাও")

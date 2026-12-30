@@ -3,6 +3,8 @@ package com.bondhu.assistant.notifications
 import android.app.PendingIntent
 import androidx.core.app.RemoteInput
 import com.bondhu.assistant.model.IncomingMessageItem
+import com.bondhu.assistant.privacy.ScamLevel
+import com.bondhu.assistant.privacy.ScamShield
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -46,6 +48,7 @@ object MessageInbox {
 
     var onNewSafeMessage: ((IncomingMessageItem) -> Unit)? = null
     var onOtpArrived: ((FreshOtp) -> Unit)? = null
+    var onScamDetected: ((IncomingMessageItem) -> Unit)? = null
 
     fun looksSensitive(text: String): Boolean = OTP_BANK_REGEX.containsMatchIn(text)
 
@@ -68,6 +71,7 @@ object MessageInbox {
         if (recentDup != null) return
 
         val sensitive = looksSensitive(cleanText)
+        val scamCheck = if (!sensitive) ScamShield.analyzeOffline(cleanText) else null
         val item = IncomingMessageItem(
             id = UUID.randomUUID().toString(),
             appName = appName,
@@ -77,24 +81,36 @@ object MessageInbox {
             timestampMs = now,
             isSensitiveOtpOrBank = sensitive,
             isRead = false,
-            notificationKey = notificationKey
+            notificationKey = notificationKey,
+            scamLevel = scamCheck?.level?.name ?: "SAFE",
+            scamReason = scamCheck?.reasons?.firstOrNull().orEmpty()
         )
         _messages.value = (listOf(item) + _messages.value).take(MAX_ITEMS)
-        if (replyHandle != null && !sensitive) {
+        if (replyHandle != null && !sensitive && scamCheck?.level == ScamLevel.SAFE) {
             replyHandles[cleanSender.lowercase()] = replyHandle
         }
 
-        if (sensitive && cleanText.contains("otp", ignoreCase = true) || cleanText.contains("ওটিপি")) {
+        if (sensitive && (cleanText.contains("otp", ignoreCase = true) || cleanText.contains("ওটিপি"))) {
             val code = OTP_CODE_REGEX.find(cleanText)?.groupValues?.get(1)
             if (code != null) {
                 val otp = FreshOtp(cleanSender, code, now)
                 latestOtp = otp
                 onOtpArrived?.invoke(otp)
             }
+        } else if (scamCheck != null && scamCheck.level == ScamLevel.SCAM) {
+            onScamDetected?.invoke(item)
         } else if (!sensitive) {
             onNewSafeMessage?.invoke(item)
         }
     }
+
+    fun updateScamResult(id: String, level: ScamLevel, reason: String) {
+        _messages.value = _messages.value.map {
+            if (it.id == id) it.copy(scamLevel = level.name, scamReason = reason) else it
+        }
+    }
+
+    fun scamAlertCount(): Int = _messages.value.count { !it.isRead && it.scamLevel == ScamLevel.SCAM.name }
 
     fun getFreshOtpOrNull(): FreshOtp? {
         val otp = latestOtp ?: return null

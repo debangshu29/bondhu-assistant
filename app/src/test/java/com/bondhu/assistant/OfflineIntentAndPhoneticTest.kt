@@ -5,7 +5,11 @@ import com.bondhu.assistant.actions.ConfirmChoice
 import com.bondhu.assistant.actions.ContactsHelper
 import com.bondhu.assistant.actions.OfflineCommand
 import com.bondhu.assistant.actions.OfflineIntentMatcher
+import com.bondhu.assistant.actions.VaultFormFiller
+import com.bondhu.assistant.model.VaultEntry
 import com.bondhu.assistant.privacy.PrivacyGatekeeper
+import com.bondhu.assistant.privacy.ScamLevel
+import com.bondhu.assistant.privacy.ScamShield
 import com.bondhu.assistant.voice.WavUtils
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -209,5 +213,50 @@ class OfflineIntentAndPhoneticTest {
         )
         // Dedicated banking/UPI apps remain hard-blocked
         assertTrue(PrivacyGatekeeper.isSensitivePaymentScreen("com.phonepe.app", "Home"))
+    }
+
+    @Test
+    fun phase3ScamShieldAndVaultFormFillerWorkSafely() {
+        // ScamShield offline rules
+        val scam = ScamShield.analyzeOffline("URGENT: Your electricity will be disconnected tonight. Update KYC at http://bit.ly/fake-bill")
+        assertEquals(ScamLevel.SCAM, scam.level)
+        assertTrue(scam.score >= 45)
+
+        val remoteScam = ScamShield.analyzeOffline("Install AnyDesk and share OTP now")
+        assertEquals(ScamLevel.SCAM, remoteScam.level)
+
+        val safeMsg = ScamShield.analyzeOffline("I will reach home by 7 PM today.")
+        assertEquals(ScamLevel.SAFE, safeMsg.level)
+
+        val aiVerdict = ScamShield.parseAiVerdict("VERDICT|SCAM|Fake courier link", safeMsg)
+        assertEquals(ScamLevel.SCAM, aiVerdict.level)
+        assertTrue(aiVerdict.checkedByAi)
+
+        // Phase 3 VaultFormFiller: fills normal fields offline, NEVER card/OTP/PIN/password!
+        val vault = listOf(
+            VaultEntry("1", "FULL_NAME_1", "Full Name", "NAME", "Ramesh Ghosh"),
+            VaultEntry("2", "PHONE_1", "Primary Phone", "PHONE", "9876543210"),
+            VaultEntry("3", "EMAIL_1", "Email", "EMAIL", "ramesh@example.com"),
+            VaultEntry("4", "ADDRESS_1", "Home Address", "ADDRESS", "12 Park Street"),
+            VaultEntry("5", "AADHAAR_1", "Aadhaar", "ID", "123456789012")
+        )
+        assertEquals("Ramesh Ghosh", VaultFormFiller.matchFieldToVaultEntry("Patient Name", vault)?.secretValue)
+        assertEquals("12 Park Street", VaultFormFiller.matchFieldToVaultEntry("Street Address", vault)?.secretValue)
+        assertEquals("ramesh@example.com", VaultFormFiller.matchFieldToVaultEntry("Email address", vault)?.secretValue)
+        // Sensitive payment/password fields MUST return null
+        assertEquals(null, VaultFormFiller.matchFieldToVaultEntry("CVV", vault))
+        assertEquals(null, VaultFormFiller.matchFieldToVaultEntry("Enter UPI PIN", vault))
+        assertEquals(null, VaultFormFiller.matchFieldToVaultEntry("Card Number", vault))
+        assertEquals(null, VaultFormFiller.matchFieldToVaultEntry("Password", vault))
+        // Spoken mask never exposes full phone or Aadhaar
+        assertTrue(VaultFormFiller.maskValueForSpeech(vault[4]).contains("9012"))
+        assertTrue(!VaultFormFiller.maskValueForSpeech(vault[4]).contains("12345678"))
+
+        // Phase 3 voice intents
+        assertEquals(OfflineCommand.FillForm, OfflineIntentMatcher.match("fill form"))
+        assertEquals(OfflineCommand.FillForm, OfflineIntentMatcher.match("ফর্ম পূরণ করো"))
+        assertTrue(OfflineIntentMatcher.match("alert family") is OfflineCommand.AlertFamily)
+        assertTrue(OfflineIntentMatcher.match("is this a scam") is OfflineCommand.CheckScam)
+        assertTrue(OfflineIntentMatcher.match("এটা কি স্ক্যাম") is OfflineCommand.CheckScam)
     }
 }
