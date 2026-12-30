@@ -1,5 +1,10 @@
 package com.bondhu.assistant.ui.screens
 
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.os.PowerManager
+import android.provider.Settings
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -49,6 +54,7 @@ import com.bondhu.assistant.core.PhoneEnvironmentInspector
 import com.bondhu.assistant.model.BillCategory
 import com.bondhu.assistant.model.BillingCycle
 import com.bondhu.assistant.model.HouseholdBillProfile
+import com.bondhu.assistant.reminders.BillAlarmScheduler
 import com.bondhu.assistant.ui.theme.BondhuColors
 import java.util.UUID
 
@@ -71,6 +77,48 @@ fun HouseholdBillsTab(engine: BondhuEngine) {
     fun persist(updated: List<HouseholdBillProfile>) {
         bills = updated
         engine.vaultStore.saveHouseholdBills(updated)
+        BillAlarmScheduler.syncAll(context, updated)
+    }
+
+    // Check Samsung / Android battery optimization so One UI stops killing Bondhu in the background!
+    val pm = remember { context.getSystemService(PowerManager::class.java) }
+    val ignoringBattery = remember {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            pm?.isIgnoringBatteryOptimizations(context.packageName) ?: true
+        } else true
+    }
+    if (!ignoringBattery) {
+        Card(
+            shape = RoundedCornerShape(18.dp),
+            colors = CardDefaults.cardColors(containerColor = BondhuColors.HelpCoralSoft),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    "Battery Saver Warning (Samsung / One UI)",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = BondhuColors.HelpCoral
+                )
+                Text(
+                    "Set Bondhu battery usage to Unrestricted so Android doesn't kill the Floating Button or Bill Alarms in the background.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = BondhuColors.Ink
+                )
+                OutlinedButton(
+                    onClick = {
+                        try {
+                            val i = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            context.startActivity(i)
+                        } catch (_: Exception) {
+                        }
+                    }
+                ) {
+                    Text("Open Battery Settings")
+                }
+            }
+        }
     }
 
     // Top live detector card

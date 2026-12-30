@@ -48,13 +48,34 @@ object PrivacyBadgeBuilder {
         return SENSITIVE_HINTS.any { low.contains(it) }
     }
 
+    private val READ_ONLY_AADHAAR_REGEX = Regex("""\b\d{4}[ -]?\d{4}[ -]?\d{4}\b""")
+    private val READ_ONLY_CARD_REGEX = Regex("""\b(?:\d[ -]?){13,19}\b""")
+    private val READ_ONLY_PAN_REGEX = Regex("""\b[A-Za-z]{5}\d{4}[A-Za-z]\b""")
+    private val READ_ONLY_PHONE_REGEX = Regex("""(?:\+?91[ -]?)?\b[6-9]\d{9}\b""")
+
+    fun containsSensitiveLiteral(text: String): Boolean =
+        READ_ONLY_CARD_REGEX.containsMatchIn(text) ||
+            READ_ONLY_AADHAAR_REGEX.containsMatchIn(text) ||
+            READ_ONLY_PAN_REGEX.containsMatchIn(text) ||
+            READ_ONLY_PHONE_REGEX.containsMatchIn(text)
+
     fun buildBadgeForElement(
         el: ScreenElement,
         vaultEntries: List<VaultEntry>,
         cards: List<VaultCard>
     ): MaskedBadge? {
-        if (!el.isEditable) return null
-        val low = el.label.lowercase()
+        val raw = el.label
+        val low = raw.lowercase()
+        // v3.0 PRIVACY FIX: Mask READ-ONLY TextViews that visibly expose Aadhaar, PAN, Card, or Phone digits!
+        if (!el.isEditable) {
+            return when {
+                READ_ONLY_CARD_REGEX.containsMatchIn(raw) -> MaskedBadge(el.bounds, "[CARD HIDDEN]", true)
+                READ_ONLY_AADHAAR_REGEX.containsMatchIn(raw) -> MaskedBadge(el.bounds, "[AADHAAR HIDDEN]", true)
+                READ_ONLY_PAN_REGEX.containsMatchIn(raw) -> MaskedBadge(el.bounds, "[PAN HIDDEN]", true)
+                READ_ONLY_PHONE_REGEX.containsMatchIn(raw) -> MaskedBadge(el.bounds, "[PHONE HIDDEN]", true)
+                else -> null
+            }
+        }
         if (!isSensitiveField(low)) return null
 
         val valueText = el.label
@@ -176,7 +197,7 @@ object PrivacyBadgeBuilder {
             val tw = numPaint.measureText(tag)
             canvas.drawRect(l, t, l + tw + 10f, t + 22f, pillPaint)
             canvas.drawText(tag, l + 5f, t + 16f, numPaint)
-            val cleanLbl = if (isSensitiveField(el.label)) "[MASKED_FIELD]" else el.label.take(70)
+            val cleanLbl = if (isSensitiveField(el.label) || containsSensitiveLiteral(el.label)) "[MASKED_FIELD]" else el.label.take(70)
             val editFlag = if (el.isEditable) " [INPUT]" else ""
             legend.append("[${el.index}] ${el.role}$editFlag \"$cleanLbl\"\n")
             drawn++

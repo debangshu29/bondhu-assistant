@@ -49,7 +49,9 @@ import com.bondhu.assistant.voice.GroqWhisperListener
 import com.bondhu.assistant.voice.SmartHybridListener
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import java.util.concurrent.CopyOnWriteArrayList
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -93,18 +95,21 @@ class BondhuEngine(private val appContext: Context) {
     private var pendingCardPayAmount: Int? = null
     private var pendingCashAppName: String = ""
 
-    // v2.4.1: Vision + Set-of-Mark + Reflector + Cross-App Deal Notebook + Exact Q/A Resume Memory
+    // v3.0: Thread-safe Vision Agent memory + Persistent Card Guard + Tap Debounce
     private var autopilotGoal: String = ""
     private var autopilotChecklist: String = ""
     private var autopilotLastAskedQuestion: String = ""
     private var autopilotLastUserReply: String = ""
-    private val autopilotHistory = mutableListOf<String>()
-    private val autopilotNotebook = mutableListOf<String>()
+    private val autopilotHistory = CopyOnWriteArrayList<String>()
+    private val autopilotNotebook = CopyOnWriteArrayList<String>()
     private var autopilotWaitingForAnswer: Boolean = false
     private var autopilotJob: Job? = null
+    private var lastStartTalkMs: Long = 0L
     private val maxAutopilotSteps = 45
 
     init {
+        SafeCardPaymentEngine.bindPersistence(appContext)
+        com.bondhu.assistant.reminders.BillAlarmScheduler.syncAll(appContext, vaultStore.loadHouseholdBills())
         scope.launch {
             MessageInbox.messages.collectLatest { list ->
                 _ui.update {
@@ -279,6 +284,10 @@ class BondhuEngine(private val appContext: Context) {
     }
 
     fun startTalking(isFollowUp: Boolean = false, preferBengali: Boolean = false) {
+        val now = System.currentTimeMillis()
+        // Double-tap debounce (500 ms) so rapid mascot taps never overlap audio sessions
+        if (!isFollowUp && (now - lastStartTalkMs) < 500L) return
+        lastStartTalkMs = now
         speaker.stop()
         expectFollowUpAfterSpeak = false
         _ui.update {
@@ -670,6 +679,7 @@ class BondhuEngine(private val appContext: Context) {
             var lastFingerprint = ""
             var stuckCount = 0
             var parseRetries = 0
+            var justWaited = false
             var lastActionDesc = if (resume && autopilotLastUserReply.isNotBlank()) {
                 "RESUMED AFTER USER REPLY -> Bondhu previously asked: \"${autopilotLastAskedQuestion.take(160)}\" | User answered: \"${autopilotLastUserReply.take(120)}\" (DO NOT repeat that question — ACT on the user's answer NOW!)"
             } else {
@@ -719,7 +729,11 @@ class BondhuEngine(private val appContext: Context) {
                 val curPkg = visionFrame?.packageName?.ifBlank { activePkg } ?: activePkg
                 val legendText = visionFrame?.marksLegend ?: richSnap?.compactText.orEmpty()
                 val fp = AutopilotParser.screenFingerprint(curPkg, legendText)
-                if (fp == lastFingerprint && stepNum > 1) stuckCount++ else stuckCount = 0
+                // Do NOT penalize stuckCount right after an intentional WAIT step!
+                if (!justWaited) {
+                    if (fp == lastFingerprint && stepNum > 1) stuckCount++ else stuckCount = 0
+                }
+                justWaited = false
                 lastFingerprint = fp
 
                 if (stuckCount >= 3) {
@@ -777,6 +791,7 @@ class BondhuEngine(private val appContext: Context) {
                     aiRouter.askAutopilotStep(sysPrompt, stateText)
                 }
 
+                if (!isActive) return@launch
                 if (!aiRes.success) {
                     autopilotGoal = ""
                     logsStore.logActivity("Vision Agent AI error step $stepNum: ${aiRes.providerUsed}", "ERROR")
@@ -863,6 +878,7 @@ class BondhuEngine(private val appContext: Context) {
                         AutopilotTiming.pauseSafely(1200L)
                     }
                     is VisionAction.Wait -> {
+                        justWaited = true
                         lastActionDesc = "WAIT ${act.seconds}s (let screen finish loading)"
                         logsStore.logActivity("S$stepNum [$curPkg]: WAIT ${act.seconds}s", "VISION")
                         AutopilotTiming.pauseSafely(act.seconds * 1000L)
@@ -1252,7 +1268,12 @@ class BondhuEngine(private val appContext: Context) {
                 (localEnglish != null && VisionAgentProtocol.isBankOrUpiRequest(localEnglish))
             ) {
                 logsStore.logActivity("Refused banking/UPI request: ${trimmed.take(55)}", "PRIVACY")
-                respond("ব্যাংক বা UPI অ্যাপ আমার নিরাপত্তার সীমার বাইরে। দয়া করে সেটি নিজে খুলুন (দরকার হলে আগে 'Banking mode' বলুন)।")
+                val msg = if (prefs.languagePref == LanguagePref.ENGLISH_ONLY) {
+                    "Banking and UPI apps are outside my safety boundary. Please open it yourself (say 'Banking mode' first if needed)."
+                } else {
+                    "ব্যাংক বা UPI অ্যাপ আমার নিরাপত্তার সীমার বাইরে। দয়া করে সেটি নিজে খুলুন (দরকার হলে আগে 'Banking mode' বলুন)।"
+                }
+                respond(msg)
                 return@launch
             }
 

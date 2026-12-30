@@ -21,12 +21,15 @@ import com.bondhu.assistant.model.BillingCycle
 import com.bondhu.assistant.model.HouseholdBillProfile
 import com.bondhu.assistant.model.VaultCard
 import com.bondhu.assistant.model.VaultEntry
+import com.bondhu.assistant.notifications.MessageInbox
 import com.bondhu.assistant.privacy.AppLegitimacyChecker
 import com.bondhu.assistant.privacy.AppTrustLevel
 import com.bondhu.assistant.privacy.OfficialSourceWhitelist
 import com.bondhu.assistant.privacy.PrivacyGatekeeper
 import com.bondhu.assistant.privacy.ScamLevel
 import com.bondhu.assistant.privacy.ScamShield
+import com.bondhu.assistant.reminders.BillAlarmScheduler
+import com.bondhu.assistant.security.CryptoVault
 import com.bondhu.assistant.accessibility.ScreenElement
 import com.bondhu.assistant.vision.PrivacyBadgeBuilder
 import com.bondhu.assistant.vision.VisionAction
@@ -709,19 +712,19 @@ class OfflineIntentAndPhoneticTest {
 
     @Test
     fun v230SmartBrainPrioritizesWorkingVisionModelAndRules() {
-        // Fastest proven working free Vision model MUST sit at #1!
-        assertEquals("gemini-3.1-flash-lite", AiProviderType.GEMINI.defaultModel)
-        assertEquals("gemini-3.1-flash-lite", AiProviderType.GEMINI.fallbackModels.first())
+        // Verified live Gemini Flash Vision model MUST sit at #1 (no invented dead names!)
+        assertEquals("gemini-2.5-flash-lite", AiProviderType.GEMINI.defaultModel)
+        assertEquals("gemini-2.5-flash-lite", AiProviderType.GEMINI.fallbackModels.first())
 
-        // Vision system prompt MUST enforce broad-item clarification, phonetic app match, cart remove & value-for-money!
+        // Tightened v3.0 Vision system prompt MUST enforce core safety & quality rules!
         val prompt = VisionAgentProtocol.buildVisionSystemPrompt()
-        assertTrue(prompt.contains("NEVER blindly tap Add on item #1"))
+        assertTrue(prompt.contains("Broad items"))
         assertTrue(prompt.contains("Ownly"))
         assertTrue(prompt.contains("Domino's"))
-        assertTrue(prompt.contains("remove from cart"))
-        assertTrue(prompt.contains("value-for-money"))
+        assertTrue(prompt.contains("Cart remove"))
+        assertTrue(prompt.contains("Value/Popular/True 5G"))
         assertTrue(prompt.contains("USER_LANGUAGE_PREF"))
-        assertTrue(prompt.contains("PURE GENERAL QUESTIONS"))
+        assertTrue(prompt.contains("Pure general questions"))
     }
 
     @Test
@@ -749,8 +752,8 @@ class OfflineIntentAndPhoneticTest {
         assertEquals(VisionAction.TapMark(5, "Search bar"), dEmptyNote.action)
 
         val prompt = VisionAgentProtocol.buildVisionSystemPrompt()
-        assertTrue(prompt.contains("DEEP SEARCH, FILTERS & COUPONS"))
-        assertTrue(prompt.contains("CROSS-APP COMPARISON"))
+        assertTrue(prompt.contains("DEEP COMPARE & COUPONS"))
+        assertTrue(prompt.contains("cross-app comparisons"))
         assertTrue(prompt.contains("NOTEBOOK"))
         assertTrue(prompt.contains("View Coupons"))
     }
@@ -769,7 +772,7 @@ class OfflineIntentAndPhoneticTest {
                 "Cart total is ₹145 with ₹15 COD fee. Pay by Debit Card or Cash?"
             )
         )
-        assertTrue(VisionAgentProtocol.buildVisionSystemPrompt().contains("NEVER REPEAT A QUESTION AFTER USER REPLIES"))
+        assertTrue(VisionAgentProtocol.buildVisionSystemPrompt().contains("never repeat the same question"))
     }
 
     @Test
@@ -795,5 +798,99 @@ class OfflineIntentAndPhoneticTest {
         assertEquals(VisionAction.Wait(2), VisionAgentProtocol.parseDecision("ACTION:WAIT|2").action)
         assertEquals(VisionAction.Wait(4), VisionAgentProtocol.parseDecision("ACTION:WAIT|99").action)
         assertTrue(VisionAgentProtocol.buildVisionSystemPrompt().contains("SEARCH IN ENGLISH"))
+    }
+
+    @Test
+    fun v300HardenedOtpPaymentPrivacyCryptoJsonAndAlarms() {
+        // 1. Smart OTP extractor MUST skip card last-4 & Rs amounts!
+        assertEquals("849201", MessageInbox.extractOtpCode("Your card ending 4321 OTP for Rs 1250 is 849201. Do not share."))
+        assertEquals("482910", MessageInbox.extractOtpCode("482910 is your OTP for login"))
+        assertEquals("112233", MessageInbox.extractOtpCode("Txn Rs 5000 on A/c XX9988. ওটিপি হল 112233"))
+
+        // 2. Payment engine: amountRs == null MUST warn (never silently skip ₹5,000 cap!)
+        SafeCardPaymentEngine.resetRetryGuardForTest()
+        val trusted = AppLegitimacyChecker.evaluateSignals("in.amazon.mShop.android.shopping", "Amazon", "com.android.vending", false)
+        assertTrue(SafeCardPaymentEngine.evaluateGate(trusted, amountRs = null, maxLimitRs = 5000) is PaymentGateDecision.NeedsWarningOverride)
+        assertTrue(SafeCardPaymentEngine.evaluateGate(trusted, amountRs = null, maxLimitRs = 5000, userOverrodeWarning = true) is PaymentGateDecision.Allowed)
+        // Multi-key persistent retry guard: alternating 2 payments MUST NOT clear the first!
+        SafeCardPaymentEngine.recordAttempt("com.app.a", 500, nowMs = 1000L)
+        SafeCardPaymentEngine.recordAttempt("com.app.b", 600, nowMs = 2000L)
+        assertTrue(SafeCardPaymentEngine.evaluateGate(trusted.copy(packageName = "com.app.a"), 500, 5000, nowMs = 5000L) is PaymentGateDecision.HardBlocked)
+        assertTrue(SafeCardPaymentEngine.evaluateGate(trusted.copy(packageName = "com.app.b"), 600, 5000, nowMs = 5000L) is PaymentGateDecision.HardBlocked)
+
+        // 3. Read-only privacy masking on non-editable TextViews!
+        val r = android.graphics.Rect(0, 0, 100, 40)
+        val roAadhaar = PrivacyBadgeBuilder.buildBadgeForElement(
+            ScreenElement(1, "text", "Aadhaar: 1234 5678 9012", r, isEditable = false, isScrollable = false, nodeRef = null),
+            emptyList(), emptyList()
+        )
+        assertEquals("[AADHAAR HIDDEN]", roAadhaar?.badgeText)
+        val roCard = PrivacyBadgeBuilder.buildBadgeForElement(
+            ScreenElement(2, "text", "Card 4242 4242 4242 1234", r, isEditable = false, isScrollable = false, nodeRef = null),
+            emptyList(), emptyList()
+        )
+        assertEquals("[CARD HIDDEN]", roCard?.badgeText)
+        val roPhone = PrivacyBadgeBuilder.buildBadgeForElement(
+            ScreenElement(3, "text", "Call +91 9876543210", r, isEditable = false, isScrollable = false, nodeRef = null),
+            emptyList(), emptyList()
+        )
+        assertEquals("[PHONE HIDDEN]", roPhone?.badgeText)
+
+        // 4. Expanded banking/UPI/authenticator blocklist + keyword fallback
+        assertTrue(PrivacyGatekeeper.isBlockedPackage("money.super.payments"))
+        assertTrue(PrivacyGatekeeper.isBlockedPackage("money.jupiter"))
+        assertTrue(PrivacyGatekeeper.isBlockedPackage("com.unionbank.ecommerce.mobile.android"))
+        assertTrue(PrivacyGatekeeper.isBlockedPackage("com.dreamplug.androidapp"))
+        assertTrue(PrivacyGatekeeper.isBlockedPackage("com.google.android.apps.authenticator2"))
+        assertTrue(PrivacyGatekeeper.isBlockedPackage("com.example.mybank.netbanking"))
+        assertTrue(!PrivacyGatekeeper.isBlockedPackage("com.ownly.customer"))
+
+        // 5. PBKDF2 PIN hashing + legacy SHA-256 verification compatibility
+        val salt = CryptoVault.generateSaltHex()
+        val pbkdf2Hash = CryptoVault.hashPin("4829", salt)
+        assertTrue(pbkdf2Hash.startsWith("pbkdf2:"))
+        assertTrue(CryptoVault.verifyPin("4829", salt, pbkdf2Hash))
+        assertTrue(!CryptoVault.verifyPin("0000", salt, pbkdf2Hash))
+        assertTrue(!CryptoVault.isLegacyPinHash(pbkdf2Hash))
+        val legacyHash = java.security.MessageDigest.getInstance("SHA-256")
+            .digest("$salt:1234".toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
+        assertTrue(CryptoVault.isLegacyPinHash(legacyHash))
+        assertTrue(CryptoVault.verifyPin("1234", salt, legacyHash))
+
+        // 6. Native structured JSON Vision parser (zero pipe-splitting fragility!)
+        val jsonDecision = VisionAgentProtocol.parseDecision(
+            """
+            {"reflection":"Found Ownly results","plan":"[✓] Open Ownly [ ] Check coupon","note":"[Ownly] Shawarma ₹65","action":"TAP_MARK","mark":7,"reason":"Add item"}
+            """.trimIndent()
+        )
+        assertEquals("Found Ownly results", jsonDecision.reflection)
+        assertEquals("[Ownly] Shawarma ₹65", jsonDecision.note)
+        assertEquals(VisionAction.TapMark(7, "Add item"), jsonDecision.action)
+
+        val jsonWait = VisionAgentProtocol.parseDecision(
+            """{"reflection":"Loading","plan":"wait","action":"WAIT","seconds":9}"""
+        )
+        assertEquals(VisionAction.Wait(4), jsonWait.action)
+
+        // 7. Whisper silence trimmer cuts leading/trailing quiet frames cleanly
+        val silence = ByteArray(3200 * 5) // 500ms zeros
+        val loud = ByteArray(3200 * 3)
+        var idx = 0
+        while (idx < loud.size) { loud[idx] = 0xE8.toByte(); loud[idx + 1] = 0x03.toByte(); idx += 2 }
+        val combined = silence + loud + silence
+        val trimmed = WavUtils.trimSilencePcm(combined, 220.0)
+        assertTrue(trimmed.size < combined.size)
+        assertTrue(trimmed.size >= loud.size)
+
+        // 8. Real BillAlarmScheduler computes future due timestamps cleanly (and skips AS_NEEDED/disabled!)
+        val now = 1_798_600_000_000L // Dec 2026
+        val itr = HouseholdBillProfile("itr", "Income Tax", BillCategory.INCOME_TAX, billingCycle = BillingCycle.YEARLY, dueDay = 15, dueMonth = 7, enabled = true, reminderOnly = true)
+        val elecQ = HouseholdBillProfile("e", "WBSEDCL", BillCategory.ELECTRICITY, billingCycle = BillingCycle.QUARTERLY, dueDay = 10, enabled = true)
+        val gas = HouseholdBillProfile("g", "Indane", BillCategory.GAS_LPG, billingCycle = BillingCycle.AS_NEEDED, enabled = true)
+        val licOff = HouseholdBillProfile("l", "LIC", BillCategory.LIC, billingCycle = BillingCycle.YEARLY, dueDay = 1, dueMonth = 5, enabled = false)
+        assertTrue((BillAlarmScheduler.computeNextDueMillis(itr, now) ?: 0L) > now)
+        assertTrue((BillAlarmScheduler.computeNextDueMillis(elecQ, now) ?: 0L) > now)
+        assertEquals(null, BillAlarmScheduler.computeNextDueMillis(gas, now))
+        assertEquals(null, BillAlarmScheduler.computeNextDueMillis(licOff, now))
     }
 }

@@ -28,23 +28,57 @@ object PrivacyGatekeeper {
 
     /** Apps Bondhu must NEVER capture screenshots from or read sensitive content out of. */
     val HARD_BLOCKED_PACKAGES: Set<String> = setOf(
+        // Major Indian UPI & Wallets
         "com.google.android.apps.nbu.paisa.user", // Google Pay
         "com.phonepe.app",                         // PhonePe
         "net.one97.paytm",                         // Paytm
         "in.org.npci.upiapp",                      // BHIM
+        "money.super.payments",                    // SuperMoney
+        "com.supermoney.app",                      // SuperMoney alt
+        "com.mobikwik_new",                        // MobiKwik
+        "com.freecharge.android",                  // Freecharge
+        "com.dreamplug.androidapp",                // CRED
+        "indwin.c3.shareapp",                      // Slice
+        "money.jupiter",                           // Jupiter
+        "com.nextbillion.groww",                   // Groww
+        "com.zerodha.kite3",                       // Zerodha Kite
+        // Major Indian Banks
         "com.sbi.lotusintouch",                    // YONO SBI
+        "com.sbi.SBIFreedomPlus",                  // YONO Lite
         "com.snapwork.hdfc",                       // HDFC MobileBanking
         "com.csam.icici.bank.imobile",             // iMobile ICICI
         "com.axis.mobile",                         // Axis Mobile
         "com.msf.kbank.mobile",                    // Kotak811
+        "com.unionbank.ecommerce.mobile.android",  // Union Ease / Vyom
+        "com.canarabank.mobility",                 // Canara ai1
+        "com.Version1",                            // PNB One
+        "com.bankofbaroda.mconnect",               // bob World
+        "com.fedmobile",                           // FedMobile
+        "com.indusind.indusmobile",                // IndusMobile
+        "com.idbi.mpassbook",                      // IDBI
+        // Gov ID, Password Managers & Authenticators
         "com.digilocker.android",                  // DigiLocker
         "com.lastpass.lpandroid",                  // LastPass
         "com.x8bit.bitwarden",                     // Bitwarden
-        "com.onepassword.android"                  // 1Password
+        "com.onepassword.android",                 // 1Password
+        "com.google.android.apps.authenticator2",  // Google Authenticator
+        "com.authy.authy",                         // Authy
+        "com.azure.authenticator",                 // Microsoft Authenticator
+        "com.samsung.android.samsungpass",         // Samsung Pass
+        "proton.android.pass"                      // Proton Pass
     )
 
-    fun isBlockedPackage(packageName: String?): Boolean =
-        packageName != null && HARD_BLOCKED_PACKAGES.contains(packageName)
+    private val BLOCKED_PKG_KEYWORDS = listOf(
+        "mobilebanking", "netbanking", "upiapp", "mpassbook", "supermoney",
+        "authenticator", "passwordmanager", "bitwarden", "lastpass", "1password", "digilocker"
+    )
+
+    fun isBlockedPackage(packageName: String?): Boolean {
+        if (packageName.isNullOrBlank()) return false
+        if (HARD_BLOCKED_PACKAGES.contains(packageName)) return true
+        val low = packageName.lowercase()
+        return BLOCKED_PKG_KEYWORDS.any { low.contains(it) }
+    }
 
     /**
      * Screen-level payment/PIN intelligence (so normal shopping apps like Amazon, Flipkart,

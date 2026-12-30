@@ -28,6 +28,8 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import android.os.PowerManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.bondhu.assistant.model.BondhuState
@@ -38,8 +40,7 @@ import kotlin.math.sin
 
 /**
  * Cute animated Bondhu (বন্ধু) mascot drawn with lightweight Compose Canvas.
- * Warm cream puffball friend with twin green sprout leaves, rosy blush cheeks,
- * shiny blinking eyes, expressive state rings, and Smart Hybrid countdown arc.
+ * Respects Android Power Saver mode (freezes infinite idle animations when battery saver is ON).
  */
 @Composable
 fun BondhuMascot(
@@ -49,9 +50,13 @@ fun BondhuMascot(
     onClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
+    val powerSave = remember {
+        context.getSystemService(PowerManager::class.java)?.isPowerSaveMode == true
+    }
     val transition = rememberInfiniteTransition(label = "bondhu_anim")
 
-    val breath by transition.animateFloat(
+    val breathRaw by transition.animateFloat(
         initialValue = 0f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
@@ -60,6 +65,7 @@ fun BondhuMascot(
         ),
         label = "breath"
     )
+    val breath = if (powerSave && state == BondhuState.IDLE) 0.5f else breathRaw
 
     val blinkPhase by transition.animateFloat(
         initialValue = 0f,

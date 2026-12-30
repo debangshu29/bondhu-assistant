@@ -22,8 +22,11 @@ data class DailyUsageSnapshot(
 class UsageTracker(context: Context) {
     private val prefs = context.getSharedPreferences("bondhu_usage_v1", Context.MODE_PRIVATE)
 
-    private fun todayKey(): String =
-        SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+    private val dateFormat = object : ThreadLocal<SimpleDateFormat>() {
+        override fun initialValue(): SimpleDateFormat = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+    }
+
+    private fun todayKey(): String = dateFormat.get()!!.format(Date())
 
     private fun ensureToday(): String {
         val today = todayKey()

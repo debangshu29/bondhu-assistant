@@ -112,8 +112,17 @@ object BondhuUpdater {
     ): Result<File> = withContext(Dispatchers.IO) {
         try {
             val cacheDir = File(context.cacheDir, "updates").apply { mkdirs() }
+            // v3.0 cleanup: remove stale previously downloaded APKs so cache doesn't bloat on 4 GB phones
+            cacheDir.listFiles()?.forEach { old ->
+                if (old.isFile && old.name.startsWith("bondhu-update-") && old.name != "bondhu-update-${info.versionCode}.apk") {
+                    old.delete()
+                }
+            }
             val outFile = File(cacheDir, "bondhu-update-${info.versionCode}.apk")
             if (outFile.exists()) outFile.delete()
+            if (!info.apkUrl.startsWith("https://")) {
+                return@withContext Result.failure(SecurityException("Only HTTPS update downloads are allowed."))
+            }
 
             val conn = (URL(info.apkUrl).openConnection() as HttpURLConnection).apply {
                 connectTimeout = 10000
@@ -145,14 +154,25 @@ object BondhuUpdater {
             }
             conn.disconnect()
 
-            if (info.sha256.isNotBlank()) {
-                val actualHash = digest.digest().joinToString("") { "%02x".format(it) }
-                if (!actualHash.equals(info.sha256, ignoreCase = true)) {
-                    outFile.delete()
-                    return@withContext Result.failure(
-                        SecurityException("Checksum mismatch — update aborted for safety.")
-                    )
-                }
+            if (info.sha256.isBlank()) {
+                outFile.delete()
+                return@withContext Result.failure(
+                    SecurityException("Missing SHA-256 checksum in update manifest — aborted for safety.")
+                )
+            }
+            val actualHash = digest.digest().joinToString("") { "%02x".format(it) }
+            if (!actualHash.equals(info.sha256, ignoreCase = true)) {
+                outFile.delete()
+                return@withContext Result.failure(
+                    SecurityException("Checksum mismatch — update aborted for safety.")
+                )
+            }
+            // Verify downloaded APK matches the installed app's signing certificate (prevents spoofed updates!)
+            if (!verifySigningCertMatches(context, outFile)) {
+                outFile.delete()
+                return@withContext Result.failure(
+                    SecurityException("APK signing certificate does not match installed Bondhu — update aborted.")
+                )
             }
             Result.success(outFile)
         } catch (e: Exception) {
@@ -185,8 +205,38 @@ object BondhuUpdater {
         return null
     }
 
+    private fun verifySigningCertMatches(context: Context, apkFile: File): Boolean {
+        return try {
+            val pm = context.packageManager
+            val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES
+            } else {
+                @Suppress("DEPRECATION")
+                android.content.pm.PackageManager.GET_SIGNATURES
+            }
+            val installed = pm.getPackageInfo(context.packageName, flags)
+            val archive = pm.getPackageArchiveInfo(apkFile.absolutePath, flags) ?: return false
+            val instSigs = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                installed.signingInfo?.apkContentsSigners?.map { it.toCharsString() }?.toSet().orEmpty()
+            } else {
+                @Suppress("DEPRECATION")
+                installed.signatures?.map { it.toCharsString() }?.toSet().orEmpty()
+            }
+            val archSigs = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                archive.signingInfo?.apkContentsSigners?.map { it.toCharsString() }?.toSet().orEmpty()
+            } else {
+                @Suppress("DEPRECATION")
+                archive.signatures?.map { it.toCharsString() }?.toSet().orEmpty()
+            }
+            instSigs.isNotEmpty() && instSigs == archSigs
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     private fun resolveApkUrl(manifestUrl: String, apkField: String): String {
-        if (apkField.startsWith("http://") || apkField.startsWith("https://")) return apkField
+        if (apkField.startsWith("https://")) return apkField
+        if (apkField.startsWith("http://")) return apkField.replaceFirst("http://", "https://")
         val base = manifestUrl.substringBeforeLast("/")
         return "$base/${apkField.trimStart('/')}"
     }

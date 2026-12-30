@@ -9,14 +9,18 @@ import com.bondhu.assistant.model.AiProviderType
 import com.bondhu.assistant.model.LanguagePref
 import com.bondhu.assistant.privacy.PrivacyGatekeeper
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import android.util.Log
 import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.concurrent.ConcurrentHashMap
 
 data class AiReplyResult(
     val text: String,
@@ -37,9 +41,54 @@ class FreeAiRouter(
     private val logsStore: AppLogsStore,
     private val usageTracker: UsageTracker
 ) {
-    // Tracks models that recently hit rate limit (HTTP 429) so Bondhu skips straight to the next backup fast
-    private val cooldownUntilMs = mutableMapOf<String, Long>()
+    // Thread-safe model cooldown map (accessed from Dispatchers.IO coroutines)
+    private val cooldownUntilMs = ConcurrentHashMap<String, Long>()
+    private val liveModelsCache = ConcurrentHashMap<String, Pair<Long, List<String>>>()
     private val RATE_LIMIT_COOLDOWN_MS = 10 * 60 * 1000L
+    private val LIVE_MODELS_CACHE_MS = 6 * 60 * 60 * 1000L
+
+    /** Live model discovery via GET /v1beta/models using header x-goog-api-key (never URL query!). */
+    private fun fetchLiveGeminiFlashModels(apiKey: String): List<String> {
+        val cacheKey = apiKey.takeLast(8)
+        val cached = liveModelsCache[cacheKey]
+        if (cached != null && (System.currentTimeMillis() - cached.first) < LIVE_MODELS_CACHE_MS) {
+            return cached.second
+        }
+        return try {
+            val conn = (URL("https://generativelanguage.googleapis.com/v1beta/models").openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 5000
+                readTimeout = 6000
+                setRequestProperty("x-goog-api-key", apiKey)
+            }
+            if (conn.responseCode !in 200..299) {
+                conn.disconnect()
+                return emptyList()
+            }
+            val body = BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8)).use { it.readText() }
+            conn.disconnect()
+            val arr = JSONObject(body).optJSONArray("models") ?: return emptyList()
+            val discovered = buildList {
+                for (i in 0 until arr.length()) {
+                    val m = arr.optJSONObject(i) ?: continue
+                    val methods = m.optJSONArray("supportedGenerationMethods")?.toString().orEmpty()
+                    if (!methods.contains("generateContent")) continue
+                    val name = m.optString("name", "").removePrefix("models/")
+                    if (name.startsWith("gemini-") && name.contains("flash") &&
+                        !name.contains("tts") && !name.contains("audio") && !name.contains("image") &&
+                        !name.contains("embedding")
+                    ) {
+                        add(name)
+                    }
+                }
+            }.distinct()
+            if (discovered.isNotEmpty()) liveModelsCache[cacheKey] = System.currentTimeMillis() to discovered
+            discovered
+        } catch (e: Exception) {
+            Log.w("BondhuAi", "Live model discovery skipped: ${e.javaClass.simpleName}")
+            emptyList()
+        }
+    }
 
     private fun isOnCooldown(providerId: String, model: String): Boolean {
         val until = cooldownUntilMs["$providerId:$model"] ?: return false
@@ -272,7 +321,15 @@ class FreeAiRouter(
             val models = (listOf(cfg.model.ifBlank { cfg.type.defaultModel }) + cfg.type.fallbackModels)
                 .map { it.trim() }.filter { it.isNotBlank() }.distinct()
             for ((kIdx, activeKey) in keys.withIndex()) {
-                for (modelName in models) {
+                if (!currentCoroutineContext().isActive) {
+                    return@withContext AiReplyResult("Stopped.", "CANCELLED", false)
+                }
+                val liveModels = if (cfg.type == AiProviderType.GEMINI) fetchLiveGeminiFlashModels(activeKey) else emptyList()
+                val effectiveModels = (models + liveModels).distinct()
+                for (modelName in effectiveModels) {
+                    if (!currentCoroutineContext().isActive) {
+                        return@withContext AiReplyResult("Stopped.", "CANCELLED", false)
+                    }
                     val slotId = "${cfg.type.id}_vis_k${kIdx + 1}"
                     if (isOnCooldown(slotId, modelName)) continue
                     val (replyText, code) = if (cfg.type == AiProviderType.GEMINI) {
@@ -281,15 +338,16 @@ class FreeAiRouter(
                         callOpenRouterVision(activeKey, modelName, systemPrompt, sanitized.sanitizedText, jpegBase64)
                     }
                     if (replyText != null) {
-                        val hasValidAction = replyText.contains("ACTION:", ignoreCase = true) ||
+                        val trimmedReply = replyText.trim()
+                        val isJsonAction = trimmedReply.startsWith("{") && trimmedReply.contains("\"action\"")
+                        val hasValidAction = isJsonAction || trimmedReply.contains("ACTION:", ignoreCase = true) ||
                             listOf("OPEN_APP|", "TAP_MARK|", "TAP_XY|", "TYPE_SEARCH|", "TYPE|", "SCROLL|", "WAIT|", "ASK_USER|", "DONE|", "REFUSE|")
-                                .any { replyText.contains(it, ignoreCase = true) }
+                                .any { trimmedReply.contains(it, ignoreCase = true) }
                         if (!hasValidAction) {
-                            // Truncated or garbled Vision output (e.g. "PLAN: [✓] Open Zomato [" or "REF") -> skip to next model!
                             logsStore.logNetworkAudit(
                                 provider = "${cfg.type.displayName} Vision (Key #${kIdx + 1})",
                                 model = modelName,
-                                sanitizedPayload = "[TRUNCATED_NO_ACTION] ${replyText.take(120)}",
+                                sanitizedPayload = "[TRUNCATED_NO_ACTION] ${trimmedReply.take(120)}",
                                 redactionCount = sanitized.redactionCount,
                                 status = "RETRY_MODEL"
                             )
@@ -299,12 +357,12 @@ class FreeAiRouter(
                         logsStore.logNetworkAudit(
                             provider = "${cfg.type.displayName} Vision (Key #${kIdx + 1})",
                             model = modelName,
-                            sanitizedPayload = "[SoM JPEG ${jpegBytes / 1024} KB]\n${sanitized.sanitizedText.take(360)}",
+                            sanitizedPayload = "[SoM JPEG ${jpegBytes / 1024} KB]\n${sanitized.sanitizedText.take(1200)}",
                             redactionCount = sanitized.redactionCount,
                             status = "OK"
                         )
                         return@withContext AiReplyResult(
-                            replyText.trim(),
+                            trimmedReply,
                             "${cfg.type.displayName} Vision • Key #${kIdx + 1} • $modelName",
                             true
                         )
@@ -326,7 +384,8 @@ class FreeAiRouter(
         jpegBase64: String
     ): Pair<String?, Int> {
         return try {
-            val url = URL("https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent?key=$apiKey")
+            // Security fix: send API key in HTTP header `x-goog-api-key`, NEVER in the URL query string!
+            val url = URL("https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent")
             val userParts = JSONArray()
                 .put(JSONObject().put("text", userText))
                 .put(
@@ -351,20 +410,27 @@ class FreeAiRouter(
                     JSONObject()
                         .put("temperature", 0.2)
                         .put("maxOutputTokens", 700)
+                        .put("responseMimeType", "application/json")
+                        .put("responseSchema", com.bondhu.assistant.vision.VisionAgentProtocol.buildVisionResponseSchemaJson())
                 )
             }
-            val (response, code) = postJson(url, body.toString(), emptyMap())
+            val (response, code) = postJson(url, body.toString(), mapOf("x-goog-api-key" to apiKey))
             if (response == null) return null to code
             val json = JSONObject(response)
-            val text = json.optJSONArray("candidates")
-                ?.optJSONObject(0)
-                ?.optJSONObject("content")
+            val cand = json.optJSONArray("candidates")?.optJSONObject(0) ?: return null to code
+            // Reject cut-off MAX_TOKENS responses cleanly so Bondhu never speaks a half-sentence!
+            if (cand.optString("finishReason", "") == "MAX_TOKENS") {
+                Log.w("BondhuAi", "Model $model hit MAX_TOKENS — skipping to next model")
+                return null to 502
+            }
+            val text = cand.optJSONObject("content")
                 ?.optJSONArray("parts")
                 ?.optJSONObject(0)
                 ?.optString("text", "")
                 ?.takeIf { it.isNotBlank() }
             text to code
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.w("BondhuAi", "callGeminiVision($model) failed: ${e.javaClass.simpleName}")
             null to -1
         }
     }
@@ -516,7 +582,8 @@ class FreeAiRouter(
         userMessage: String
     ): Pair<String?, Int> {
         val model = cfg.model.ifBlank { cfg.type.defaultModel }
-        val url = URL("https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent?key=${cfg.apiKey}")
+        // Security fix: pass API key in header `x-goog-api-key`, NEVER in the URL query string!
+        val url = URL("https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent")
         val body = JSONObject().apply {
             put(
                 "system_instruction",
@@ -537,17 +604,18 @@ class FreeAiRouter(
                 "generationConfig",
                 JSONObject()
                     .put("temperature", 0.5)
-                    .put("maxOutputTokens", 220)
+                    .put("maxOutputTokens", 300)
             )
         }
 
-        val (response, code) = postJson(url, body.toString(), emptyMap())
+        val (response, code) = postJson(url, body.toString(), mapOf("x-goog-api-key" to cfg.apiKey))
         if (response == null) return null to code
         val json = JSONObject(response)
         val candidates = json.optJSONArray("candidates") ?: return null to code
         if (candidates.length() == 0) return null to code
-        val parts = candidates.getJSONObject(0)
-            .optJSONObject("content")
+        val cand0 = candidates.getJSONObject(0)
+        if (cand0.optString("finishReason", "") == "MAX_TOKENS") return null to 502
+        val parts = cand0.optJSONObject("content")
             ?.optJSONArray("parts") ?: return null to code
         if (parts.length() == 0) return null to code
         return parts.getJSONObject(0).optString("text", "").takeIf { it.isNotBlank() } to code

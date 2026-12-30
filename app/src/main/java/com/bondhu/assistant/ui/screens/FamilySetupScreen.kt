@@ -183,6 +183,23 @@ fun FamilySetupScreen(
                 .padding(18.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
+            // v3.0: Loud Vault Keystore warning (never silently lose encrypted entries/keys!)
+            val vaultErr = com.bondhu.assistant.security.CryptoVault.lastDecryptError
+            if (vaultErr != null) {
+                Card(
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(containerColor = BondhuColors.HelpCoralSoft),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(14.dp)) {
+                        Text("⚠ Vault Recovery Warning", fontWeight = FontWeight.Bold, color = BondhuColors.HelpCoral)
+                        Text(vaultErr, style = MaterialTheme.typography.bodySmall, color = BondhuColors.Ink)
+                        TextButton(onClick = { com.bondhu.assistant.security.CryptoVault.clearDecryptError() }) {
+                            Text("Dismiss")
+                        }
+                    }
+                }
+            }
             when (selectedTab) {
                 0 -> GeneralSettingsTab(activity, engine, onSettingsChanged)
                 1 -> HouseholdBillsTab(engine)

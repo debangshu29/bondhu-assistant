@@ -1,9 +1,11 @@
 package com.bondhu.assistant.actions
 
+import android.content.Context
 import com.bondhu.assistant.accessibility.ScreenElement
 import com.bondhu.assistant.model.VaultCard
 import com.bondhu.assistant.privacy.AppTrustLevel
 import com.bondhu.assistant.privacy.AppTrustReport
+import java.util.concurrent.ConcurrentHashMap
 
 data class PlannedCardFieldFill(
     val elementIndex: Int,
@@ -18,21 +20,50 @@ sealed class PaymentGateDecision {
 }
 
 /**
- * Phase 4 Dynamic Smart Card Payment Engine (NO rigid hardcoded app list!).
+ * v3.0 Hardened Dynamic Smart Card Payment Engine:
  * - Strictly 100% offline (card number, expiry, CVV NEVER leave the phone or reach AI!)
- * - Works on ANY Play Store / OEM / official app (WowEats, KFC, GoMechanic, Cars24,
- *   Yatri Sathi, inDrive, Meesho, Ixigo, Cleartrip, BookMyShow, Urban Company, Amazon, etc.)
- * - Unknown / sideloaded APKs show a strong warning first (user can override ONLY if amount <= limit!)
+ * - Tracks ALL recent payment attempts (per package+amount) in a thread-safe map AND persists to SharedPreferences
+ *   so Samsung process kills or alternating payments CANNOT defeat the 3-minute double-payment guard!
  * - HARD CAP (default ₹5,000, configurable by family): ALWAYS refuses when amount > limit!
- * - Blocks P2P person-to-person money transfers (allows only verified biller/checkout payments!)
- * - 3-minute no-auto-retry guard (prevents double-payments)
+ * - If amountRs == null (couldn't read ₹ total safely), refuses blind auto-fill -> requires user warning override!
+ * - Blocks P2P person-to-person money transfers
  * - Never stores or touches physical ATM/UPI PINs
  */
 object SafeCardPaymentEngine {
 
-    private var lastAttemptKey: String = ""
-    private var lastAttemptMs: Long = 0L
+    private val recentAttempts = ConcurrentHashMap<String, Long>()
     private const val RETRY_COOLDOWN_MS = 3 * 60 * 1000L
+    private const val PREFS_NAME = "bondhu_pay_guard"
+    private const val KEY_ATTEMPTS = "recent_attempts_v2"
+    private var appPrefsContext: Context? = null
+
+    fun bindPersistence(context: Context) {
+        appPrefsContext = context.applicationContext
+        loadPersistedAttempts()
+    }
+
+    private fun loadPersistedAttempts() {
+        val ctx = appPrefsContext ?: return
+        val raw = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getString(KEY_ATTEMPTS, "").orEmpty()
+        val now = System.currentTimeMillis()
+        raw.split(";").forEach { entry ->
+            val idx = entry.lastIndexOf('=')
+            if (idx > 0) {
+                val k = entry.substring(0, idx)
+                val ts = entry.substring(idx + 1).toLongOrNull() ?: return@forEach
+                if ((now - ts) < RETRY_COOLDOWN_MS) recentAttempts[k] = ts
+            }
+        }
+    }
+
+    private fun persistAttempts() {
+        val ctx = appPrefsContext ?: return
+        val now = System.currentTimeMillis()
+        recentAttempts.entries.removeIf { (now - it.value) >= RETRY_COOLDOWN_MS }
+        val serialized = recentAttempts.entries.joinToString(";") { "${it.key}=${it.value}" }
+        ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit().putString(KEY_ATTEMPTS, serialized).apply()
+    }
 
     fun maskedCardSummary(card: VaultCard): String {
         val last4 = card.cardNumber.filter { it.isDigit() }.takeLast(4).ifBlank { "****" }
@@ -54,11 +85,12 @@ object SafeCardPaymentEngine {
 
     /**
      * Evaluates all dynamic safety gates in order:
-     * 1. Hard-blocked password/ID apps -> NEVER
+     * 1. Hard-blocked banking/UPI/password/ID apps -> NEVER
      * 2. P2P person-to-person money transfers -> NEVER
      * 3. Spending Cap (`amount > maxLimitRs`) -> HARD BLOCK (cannot be overridden by voice!)
-     * 4. Duplicate retry within 3 min -> HARD BLOCK
-     * 5. Unknown/sideloaded APK -> WARN first (user can override ONLY when amount <= maxLimitRs!)
+     * 4. Missing readable ₹ amount (`amountRs == null`) -> WARN first (cannot silently bypass cap!)
+     * 5. Duplicate retry within 3 min (persistent, multi-key!) -> HARD BLOCK
+     * 6. Unknown/sideloaded APK -> WARN first (user can override ONLY when amount <= maxLimitRs!)
      */
     fun evaluateGate(
         trust: AppTrustReport,
@@ -73,38 +105,44 @@ object SafeCardPaymentEngine {
         }
         if (isP2PTransfer) {
             return PaymentGateDecision.HardBlocked(
-                "নিরাপত্তার জন্য অন্য কাউকে সরাসরি টাকা পাঠানো (Send Money / P2P) আমি করি না। শুধু ভেরিফায়েড বিল বা অর্ডার পেমেন্টে সাহায্য করি।"
+                "For safety, I never send person-to-person (P2P) money transfers. I only assist verified bills or checkout orders."
             )
         }
         // HARD SPENDING CAP — CANNOT be overridden even if user insists!
         if (amountRs != null && amountRs > maxLimitRs) {
             return PaymentGateDecision.HardBlocked(
-                "এই পেমেন্টটি (₹$amountRs) আপনার সেট করা সীমা (₹$maxLimitRs)-র বেশি! আমি এটি করতে পারব না — দয়া করে নিজে পেমেন্টটি সম্পন্ন করুন।"
+                "This payment (₹$amountRs) exceeds your safety limit (₹$maxLimitRs). Please complete it manually."
             )
         }
         val key = "${trust.packageName}:${amountRs ?: -1}"
-        if (key == lastAttemptKey && (nowMs - lastAttemptMs) < RETRY_COOLDOWN_MS) {
+        val prevMs = recentAttempts[key]
+        if (prevMs != null && (nowMs - prevMs) < RETRY_COOLDOWN_MS) {
             return PaymentGateDecision.HardBlocked(
-                "এই একই পেমেন্ট একটু আগেই চেষ্টা করা হয়েছে। ডাবল পেমেন্ট এড়াতে নিজে থেকে আবার চেষ্টা করছি না!"
+                "This exact payment was already attempted less than 3 minutes ago. Blocking retry to prevent double payment."
+            )
+        }
+        if (amountRs == null && !userOverrodeWarning) {
+            return PaymentGateDecision.NeedsWarningOverride(
+                "I could not read the exact ₹ total on this screen, so I cannot verify your ₹$maxLimitRs safety cap. Still fill card details? Yes or No."
             )
         }
         if (!trust.isTrusted && !userOverrodeWarning) {
             val amtNote = amountRs?.let { " (₹$it)" }.orEmpty()
             return PaymentGateDecision.NeedsWarningOverride(
-                "সাবধান! ${trust.reason} এই অ্যাপে$amtNote কার্ড বসানো ঝুঁকিপূর্ণ হতে পারে। তবুও কি এগিয়ে যাব? Yes বা No বলুন।"
+                "Warning: ${trust.reason} Filling card details in this app$amtNote may be risky. Proceed anyway? Yes or No."
             )
         }
         return PaymentGateDecision.Allowed
     }
 
     fun recordAttempt(packageName: String, amountRs: Int?, nowMs: Long = System.currentTimeMillis()) {
-        lastAttemptKey = "$packageName:${amountRs ?: -1}"
-        lastAttemptMs = nowMs
+        val key = "$packageName:${amountRs ?: -1}"
+        recentAttempts[key] = nowMs
+        persistAttempts()
     }
 
     fun resetRetryGuardForTest() {
-        lastAttemptKey = ""
-        lastAttemptMs = 0L
+        recentAttempts.clear()
     }
 
     fun planCardFill(elements: List<ScreenElement>, card: VaultCard): List<PlannedCardFieldFill> {

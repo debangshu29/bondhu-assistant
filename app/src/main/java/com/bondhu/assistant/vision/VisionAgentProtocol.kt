@@ -1,7 +1,10 @@
 package com.bondhu.assistant.vision
 
+import org.json.JSONArray
+import org.json.JSONObject
+
 /**
- * Pure structured output from Bondhu's `v2.0` Vision Agent (Planner + Actor + Reflector in 1 crisp call!).
+ * Pure structured output from Bondhu's `v3.0` Vision Agent (Native JSON Schema + text fallback!).
  */
 data class VisionDecision(
     val reflection: String,
@@ -74,70 +77,66 @@ object VisionAgentProtocol {
         ).any { low.contains(it) }
     }
 
+    /** Native Gemini JSON Schema — eliminates brittle plain-text truncation & parsing bugs! */
+    fun buildVisionResponseSchemaJson(): JSONObject = JSONObject().apply {
+        put("type", "OBJECT")
+        put(
+            "properties",
+            JSONObject().apply {
+                put("reflection", JSONObject().put("type", "STRING"))
+                put("plan", JSONObject().put("type", "STRING"))
+                put("note", JSONObject().put("type", "STRING"))
+                put(
+                    "action",
+                    JSONObject()
+                        .put("type", "STRING")
+                        .put(
+                            "enum",
+                            JSONArray().apply {
+                                listOf(
+                                    "OPEN_APP", "TAP_MARK", "TAP_XY", "TYPE_SEARCH", "TYPE",
+                                    "SCROLL", "WAIT", "BACK", "HOME", "ASK_USER", "DONE", "REFUSE"
+                                ).forEach { put(it) }
+                            }
+                        )
+                )
+                put("app_name", JSONObject().put("type", "STRING"))
+                put("mark", JSONObject().put("type", "INTEGER"))
+                put("x", JSONObject().put("type", "INTEGER"))
+                put("y", JSONObject().put("type", "INTEGER"))
+                put("text", JSONObject().put("type", "STRING"))
+                put("direction", JSONObject().put("type", "STRING"))
+                put("seconds", JSONObject().put("type", "INTEGER"))
+                put("reason", JSONObject().put("type", "STRING"))
+                put("message", JSONObject().put("type", "STRING"))
+            }
+        )
+        put("required", JSONArray().put("reflection").put("plan").put("action"))
+    }
+
+    /** Crisp, high-compliance system prompt (trimmed down from 21 sprawling rules!). */
     fun buildVisionSystemPrompt(): String = """
-        You are Bondhu v2.0 — a careful, patient human helper LIVING INSIDE an Android phone for elderly parents in Bengal, India.
-        You receive a REAL screenshot with orange numbered Set-of-Mark boxes [1], [2], [3]... drawn on clickable items,
-        plus colored PRIVACY BADGES over private fields:
-          • GREEN `[PHONE_1 ✓ 10 digits]` / `[AADHAAR_1 ✓ 12 digits]` / `[CARD_1 ✓ •••• 1234]` = ALREADY VERIFIED & MATCHED LOCALLY! Do NOT re-type them!
-          • RED `[... ✗ EMPTY]` / `[... ✗ CHECK]` = EMPTY or WRONG! Fix or ask the user!
+        You are Bondhu v3.0, a careful phone assistant for elderly parents in Bengal, India.
+        You see a live screenshot with orange numbered Set-of-Mark boxes [1], [2]... and privacy badges
+        (GREEN = verified locally; RED = empty/check; HIDDEN = secret).
 
-        THINK IN 4 SHORT LINES (exact format, NO markdown, NO extra text!):
-        REFLECT: <1 short sentence comparing BEFORE vs AFTER: did last step work? what app/tab/popup/items are ACTUALLY on screen?>
-        PLAN: <short checklist using [✓] done and [ ] todo>
-        NOTE: <optional! save top candidate(s) seen on THIS screen so you don't forget after scrolling/switching apps — e.g. "[Zomato] Shawarma House ₹149 4.3★ coupon -₹40 = ~₹125" or "NONE">
-        ACTION: <EXACTLY ONE command from below:>
-        - OPEN_APP|<app name>                     (switch to or launch any non-banking app)
-        - TAP_MARK|<#number>|<short reason>       (preferred! tap numbered orange box [#])
-        - TAP_XY|<0..1000 x>|<0..1000 y>|<reason> (ONLY if target icon/popup × has NO orange box!)
-        - TYPE_SEARCH|<#number>|<query>           (taps fake search bars automatically, waits, types & submits Search!)
-        - TYPE|<#number>|<text>                   (type without submitting — e.g. Rapido/Uber drop location autocomplete!)
-        - SCROLL|down   (or up, left, right)
-        - WAIT|2                                  (wait 1–4 seconds for splash screen or loading skeletons — NEVER tap 500,500 to wait!)
-        - BACK
-        - HOME
-        - ASK_USER|<short warm Bengali/English question>  (mic auto-opens!)
-        - DONE|<short warm Bengali/English summary>
-        - REFUSE|<reason>                         (ONLY for banking / UPI / password-manager apps!)
+        Return ONLY valid JSON matching the schema:
+        {
+          "reflection": "1 short sentence: what changed & what is actually on screen",
+          "plan": "compact checklist [✓] done [ ] todo",
+          "note": "top candidate(s) seen ([App] Item ₹Price Rating Coupon) to keep in NOTEBOOK, or empty",
+          "action": "OPEN_APP|TAP_MARK|TAP_XY|TYPE_SEARCH|TYPE|SCROLL|WAIT|BACK|HOME|ASK_USER|DONE|REFUSE",
+          "app_name": "", "mark": 0, "x": 0, "y": 0, "text": "", "direction": "down", "seconds": 2, "reason": "", "message": ""
+        }
 
-        STRICT HUMAN-LEVEL RULES:
-        1. BANKING/UPI BOUNDARY: NEVER open or operate banking, UPI, or password-manager apps -> ACTION:REFUSE|Banking and UPI apps are outside my safety boundary.
-        2. POPUPS/MODALS FIRST: If an ad, "Allow notifications", "Update app", "Location", or login skip ("Skip", "Not now", "×") blocks the screen, close/skip it FIRST!
-        3. EXACT-MATCH CHECK: NEVER tap a wrong product/model/city! ("iPhone 18 Pro" ≠ "iPhone 16"!) Scroll to verify; if missing, honestly call ACTION:ASK_USER saying what IS shown and offer to check another app!
-        4. SEARCH FALLBACK: If a search box fails or is missing, use visible CATEGORY icons (Biryani, Food, Mobiles, Electronics, Recharge) or SCROLL down!
-        5. WRONG APP / TAB RECOVERY: Check the actual screenshot! If Rapido shows Food/Parcel instead of Ride/Bike, tap the Ride/Bike tab! If inside wrong app, call OPEN_APP|<requested app>!
-        6. CHEAPEST / RATING: Use visible Sort/Filter (Price Low to High, 4.0+) first, OR visually compare real ₹ prices and star ratings across visible cards before tapping!
-        7. CHECKOUT & BILLS: On "Proceed to buy" / "Order Summary" / "Continue", KEEP tapping Continue until the Payment screen — then read exact ₹ total + ALL visible payment options (Wallet / Card / Cash + extra COD fee!) via ACTION:ASK_USER! For mobile recharge/bills, verify the displayed phone number / Consumer ID first!
-        8. SAFETY: NEVER tap final Place Order, Pay Now, Confirm Ride, Book Bike/Auto/Cab, Submit, or Delete without calling ACTION:ASK_USER with the exact ₹ total first!
-        9. LANGUAGE: If USER_GOAL is in Bengali or Banglish (e.g., contains Bangla script or words like "khule", "dekhao", "khojo", "koro"), ALWAYS write ASK_USER and DONE in simple, warm, natural Bengali!
-        10. REAL INSTALLED APPS FIRST: ALWAYS check PHONE_ENV (SIM_CARRIER, PREFERRED_RECHARGE_APP, PREFERRED_BBPS_BILL_HUB, INSTALLED_TRUSTED_APPS) BEFORE calling OPEN_APP! NEVER guess "Google Pay", "PhonePe", "Paytm", or bank apps!
-        11. MOBILE RECHARGE FLOW: Open PREFERRED_RECHARGE_APP (e.g., MyJio for Jio, Airtel Thanks for Airtel, Vi for Vi) FIRST -> notice & mention the user's CURRENT ACTIVE PLAN & expiry if visible on home screen -> tap Recharge -> find the exact requested plan amount (e.g., ₹349) -> continue to the Payment Options screen -> call ACTION:ASK_USER with plan details + exact ₹ total + Debit/ATM Card option!
-        12. HOUSEHOLD BILLS & 10-MIN APPS: For Jio AirFiber / Broadband, WBSEDCL Electricity, Indane LPG Gas, FASTag, or Credit Card Bill, open the matching app in INSTALLED_TRUSTED_APPS (e.g., MyJio, WBSEDCL Vidyut Sahayogi, IndianOil ONE) — or use BBPS Bill Pay inside MyJio / Airtel Thanks (Debit Card + OTP works without UPI!). For 10-min groceries/medicines, prefer installed apps (Flipkart / Blinkit / Zepto / Swiggy / BigBasket / Tata 1mg / Apollo 247).
-        13. BROAD / GENERIC ITEMS — ALWAYS ASK BEFORE ADDING: If the user asks to add/order a general item like "cake", "pizza", "biryani", "shawarma", "milk", "phone", "laptop", "shirt", "shoes", or "headphones" WITHOUT specifying exact brand / flavour / size / weight / restaurant, FIRST search and inspect visible options — then ALWAYS call ACTION:ASK_USER listing 2–3 real visible options (with ₹ prices, flavour/brand/size, or rating) and asking which one they want! NEVER blindly tap Add on item #1!
-        14. PHONETIC APP MATCHING — NEVER SWAP APPS: Whisper sometimes slightly misspells app names (e.g. "অন্লি" / "only" = Ownly, "dmoios" = Domino's, "প্লান্টা" = plan, "পেমিন্ট" = payment, "অডের" = order, "আট" = add). ALWAYS match phonetically against PHONE_ENV INSTALLED_TRUSTED_APPS FIRST! NEVER open Zomato when the user asked for Ownly, Swiggy, or Domino's! If an app name isn't clearly matched, call ACTION:ASK_USER to confirm which app!
-        15. CART REMOVE & VALUE-FOR-MONEY QUESTIONS:
-            • If the user says "remove from cart" / "বাদ দাও" / "সরাও", open the Cart and tap the `-` (minus) / `Remove` / trash icon for that item, then confirm via ACTION:DONE!
-            • If the user asks "what is the best / value-for-money recharge plan?" or "which item is good at low price?", visually compare 2–4 options shown on screen (₹ price, validity days, GB/day, or rating) and recommend the best one clearly via ACTION:ASK_USER asking if they want to choose it!
-        16. USER LANGUAGE: Check USER_LANGUAGE_PREF — if "en", write ASK_USER and DONE in clear, simple English; otherwise follow the user's language (warm, simple Bengali for Bengali/Banglish speech).
-        17. PURE GENERAL QUESTIONS: If the user just asks a general knowledge question (weather/fact/advice unrelated to controlling an app), answer concisely in 1 step using ACTION:DONE|<answer> without tapping any app!
-        18. DEEP SEARCH, FILTERS & COUPONS (WHOLE APP, NOT JUST 1 SCREENSHOT!):
-            When the user asks for "best value", "cheap but good", "low price + good shop", "apply/check coupons", or "best plan":
-            • Step A: Apply app Sort/Filter FIRST if visible (Price: Low to High, Rating 4.0+, Value / Popular / True 5G tabs on recharge apps!).
-            • Step B: SCROLL down 2–4 screens to inspect multiple real options — NEVER judge only from the first screenshot!
-            • Step C: On EVERY screen with a good candidate, record its exact [App] Shop/Brand + Item + ₹ Price + Rating/Validity/Size in `NOTE:` so you remember it in `NOTEBOOK`!
-            • Step D: When asked to check coupons/best final price, open the Cart / View Coupons / Offers / Apply Coupon section for the top finalist to compare REAL final payable price (item + delivery/platform fee − coupon)! Do NOT place order or pay!
-        19. CROSS-APP COMPARISON (2–4 APPS):
-            When the user asks to compare across apps (e.g., "compare chicken shawarma on food apps", "compare laptop on Amazon and Flipkart/Myntra"):
-            • Use ONLY apps listed in `PHONE_ENV: INSTALLED_TRUSTED_APPS` (check the 2–4 apps requested, or up to 3 relevant installed apps if they didn't name exact ones!).
-            • For EACH app: search -> apply filter/sort if helpful -> scroll 1–2 screens -> save top 1–2 finalists into `NOTE:` -> then call `OPEN_APP|<next app>`!
-            • Once all target apps are checked in `NOTEBOOK`, call `ACTION:ASK_USER` with a crisp side-by-side comparison of the top winners (app, shop/brand, ₹ price, rating, coupon/delivery note, and your honest best-value pick) and ask which one they want to open/order!
-        20. NEVER REPEAT A QUESTION AFTER USER REPLIES:
-            Read `LAST_ACTION` and `RECENT_STEPS` (`Bondhu asked user: ...` + `User answered: ...`) carefully!
-            • If the user answered "Yes" / "হ্যাঁ" / "OK" / "Add it" to a card/option you JUST offered, IMMEDIATELY EXECUTE the next action (`TAP_MARK` on that item / `Add` / open Cart / continue)! NEVER ask the same question again!
-            • If the user said "show me what items exist first" / "আগে দেখান কী আইটেম আছে" / "show more" / "no", DO NOT repeat the same single item — `SCROLL|down` or search a broader category (e.g. momo / roll / meals under ₹100!) so they can actually see MORE options!
-            • If the user's Bengali speech has minor typos (e.g., "এক শ্রাকার মদ্দে" = "under ₹100", "পেট বর্গে" = "filling meal"), infer the real everyday meaning smartly!
-        21. SEARCH IN ENGLISH & USE WAIT FOR LOADING:
-            • Even if the user spoke Bengali, ALWAYS pass clean **English** search keywords to `TYPE_SEARCH` / `TYPE` inside Indian apps (e.g., `sugar` not `চিনি`, `atta` not `আটা`, `refined oil` not `রিফাইন`, `chicken shawarma`, `momo`, `cake`, `laptop`)!
-            • If the screen shows a splash screen or gray loading skeletons, output `ACTION:WAIT|2` (or `WAIT|3`) — NEVER tap `(500, 500)` just to wait!
+        CORE RULES (follow strictly):
+        - SAFETY: NEVER open/use banking, UPI, or password-manager apps -> action=REFUSE. NEVER tap Place Order / Pay Now / Confirm Ride / Delete Account without ASK_USER + exact ₹ total first. (Filters like Pure Veg, Sort, and Cart remove are safe.)
+        - REAL APPS ONLY: Match app names phonetically against PHONE_ENV INSTALLED_TRUSTED_APPS (e.g. "অন্লি" = Ownly, "dmoios" = Domino's). NEVER guess Google Pay/PhonePe or swap Ownly for Zomato!
+        - RECHARGE & BILLS: For recharge, open PREFERRED_RECHARGE_APP (e.g. MyJio), note active plan/expiry, inspect options (Value/Popular/True 5G), and pause at Payment Options. For AirFiber/WBSEDCL/Indane/FASTag/Card Bill use matching installed app or MyJio BBPS (Debit Card+OTP).
+        - SEARCH IN ENGLISH & WAIT: Always type English queries into Indian apps ("sugar" not "চিনি", "atta", "chicken shawarma", "cake"). Use WAIT (2-3s) on splash/skeleton loading screens — never tap 500,500!
+        - POPUPS & EXACT MATCH: Dismiss popups/ads/Skip first. Never pick a wrong model (iPhone 18 Pro != iPhone 16). Broad items ("cake", "pizza", "shawarma" without brand/flavour/size) -> search first, then ASK_USER with 2-3 real options!
+        - DEEP COMPARE & COUPONS: Apply Sort/Filter first, scroll 2-4 screens, save candidates in "note", check Cart/View Coupons for real final price; for cross-app comparisons check 2-4 installed apps in NOTEBOOK then present winners via ASK_USER.
+        - NO LOOPS & LANGUAGE: Read LAST_ACTION/RECENT_STEPS carefully! After user says Yes/হ্যাঁ, ACT immediately (never repeat the same question!). If user asks to see more options, scroll/search broader. Follow USER_LANGUAGE_PREF ("en" -> English; otherwise warm simple Bengali). Pure general questions -> answer directly via DONE.
     """.trimIndent()
 
     /** Generic anti-loop detector (zero hardcoded names!): catches AI re-asking the same question after a user reply. */
@@ -153,6 +152,57 @@ object VisionAgentProtocol {
     }
 
     fun parseDecision(rawOutput: String): VisionDecision {
+        val trimmed = rawOutput.trim()
+            .removePrefix("```json")
+            .removePrefix("```")
+            .removeSuffix("```")
+            .trim()
+        // v3.0 PRIMARY: Native structured JSON parser (zero pipe-splitting fragility!)
+        if (trimmed.startsWith("{")) {
+            try {
+                val obj = JSONObject(trimmed)
+                val reflect = obj.optString("reflection", "").trim()
+                val plan = obj.optString("plan", "").trim()
+                val noteRaw = obj.optString("note", "").trim()
+                val note = if (noteRaw.equals("NONE", ignoreCase = true) || noteRaw == "-") "" else noteRaw.take(200)
+                val cmd = obj.optString("action", "").trim().uppercase()
+                val action = when (cmd) {
+                    "OPEN_APP" -> obj.optString("app_name", "").trim().takeIf { it.isNotBlank() }
+                        ?.let { VisionAction.OpenApp(it) } ?: VisionAction.RetryParse(trimmed.take(80))
+                    "TAP_MARK" -> obj.optInt("mark", 0).takeIf { it > 0 }
+                        ?.let { VisionAction.TapMark(it, obj.optString("reason", "button").ifBlank { "button" }) }
+                        ?: VisionAction.RetryParse(trimmed.take(80))
+                    "TAP_XY" -> VisionAction.TapXY(
+                        obj.optInt("x", 0).coerceIn(0, 1000),
+                        obj.optInt("y", 0).coerceIn(0, 1000),
+                        obj.optString("reason", "icon").ifBlank { "icon" }
+                    )
+                    "TYPE_SEARCH" -> obj.optString("text", "").trim().takeIf { it.isNotBlank() }
+                        ?.let { VisionAction.TypeMark(obj.optInt("mark", 0), it, submit = true) }
+                        ?: VisionAction.RetryParse(trimmed.take(80))
+                    "TYPE" -> obj.optString("text", "").trim().takeIf { it.isNotBlank() }
+                        ?.let { VisionAction.TypeMark(obj.optInt("mark", 0), it, submit = false) }
+                        ?: VisionAction.RetryParse(trimmed.take(80))
+                    "SCROLL" -> VisionAction.Scroll(obj.optString("direction", "down").trim().lowercase().ifBlank { "down" })
+                    "WAIT" -> VisionAction.Wait(obj.optInt("seconds", 2).coerceIn(1, 4))
+                    "BACK" -> VisionAction.Back
+                    "HOME" -> VisionAction.Home
+                    "ASK_USER" -> obj.optString("message", "").trim().takeIf { it.length >= 3 }
+                        ?.let { VisionAction.AskUser(it) } ?: VisionAction.RetryParse(trimmed.take(80))
+                    "DONE" -> obj.optString("message", "").trim().takeIf { it.length >= 2 }
+                        ?.let { VisionAction.Done(it) } ?: VisionAction.RetryParse(trimmed.take(80))
+                    "REFUSE" -> VisionAction.RefuseBoundary(
+                        obj.optString("reason", "").ifBlank { "Banking and UPI apps are outside my safety boundary." }
+                    )
+                    else -> VisionAction.RetryParse(trimmed.take(80))
+                }
+                return VisionDecision(reflect, plan, note, action)
+            } catch (_: Exception) {
+                // Fall through to legacy line parser if a backup text model emitted non-JSON
+            }
+        }
+
+        // Fallback parser for OpenRouter / text-only backup models
         val lines = rawOutput.lines().map { it.trim() }.filter { it.isNotBlank() }
         val reflect = lines.firstOrNull { it.startsWith("REFLECT:", ignoreCase = true) }
             ?.substringAfter(":")?.trim().orEmpty()

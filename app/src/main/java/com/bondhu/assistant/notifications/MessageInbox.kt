@@ -9,6 +9,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 data class QuickReplyHandle(
     val sender: String,
@@ -37,12 +38,36 @@ object MessageInbox {
     private val OTP_BANK_REGEX = Regex(
         """(?i)(\botp\b|\bpin\b|\bcvv\b|one[- ]time password|verification code|debited|credited|a/c\s*xx|available balance|avl bal|net ?banking|upi pin|ওটিপি|পিন)"""
     )
+    // Context-aware OTP extraction: prefers digits explicitly near "OTP / code / ওটিপি"
+    // and NEVER mistakenly picks card last-4 ("ending 4321") or Rs/INR amounts ("Rs 1250")!
+    private val OTP_NEAR_LABEL_BEFORE = Regex(
+        """(?i)(?:otp|one[- ]time\s*(?:password|passcode|code)|verification\s*code|passcode|security\s*code|ওটিপি)[^0-9]{0,24}\b(\d{4,8})\b"""
+    )
+    private val OTP_NEAR_LABEL_AFTER = Regex(
+        """(?i)\b(\d{4,8})\b[^0-9]{0,18}(?:is\s+(?:your|the)\s+(?:otp|code|verification)|otp|ওটিপি)"""
+    )
+    private val OTP_EXCLUDED_CONTEXT = Regex(
+        """(?i)(?:ending|last|xx|a/c|acct|rs\.?|inr|₹|amt|amount|debited|credited|bal|balance)\s*(?:with|in|of|no\.?|:)?\s*(\d{4,8})"""
+    )
     private val OTP_CODE_REGEX = Regex("""\b(\d{4,8})\b""")
+
+    /** Pure, unit-testable smart OTP extractor. */
+    fun extractOtpCode(text: String): String? {
+        val clean = text.trim()
+        if (clean.isBlank()) return null
+        val excluded = OTP_EXCLUDED_CONTEXT.findAll(clean).map { it.groupValues[1] }.toSet()
+        OTP_NEAR_LABEL_BEFORE.findAll(clean).map { it.groupValues[1] }.firstOrNull { it !in excluded }?.let { return it }
+        OTP_NEAR_LABEL_AFTER.findAll(clean).map { it.groupValues[1] }.firstOrNull { it !in excluded }?.let { return it }
+        return OTP_CODE_REGEX.findAll(clean)
+            .map { it.groupValues[1] }
+            .firstOrNull { it !in excluded }
+    }
 
     private val _messages = MutableStateFlow<List<IncomingMessageItem>>(emptyList())
     val messages: StateFlow<List<IncomingMessageItem>> = _messages.asStateFlow()
 
-    private val replyHandles = mutableMapOf<String, QuickReplyHandle>()
+    private val replyHandles = ConcurrentHashMap<String, QuickReplyHandle>()
+    @Volatile
     var latestOtp: FreshOtp? = null
         private set
 
@@ -90,8 +115,8 @@ object MessageInbox {
             replyHandles[cleanSender.lowercase()] = replyHandle
         }
 
-        if (sensitive && (cleanText.contains("otp", ignoreCase = true) || cleanText.contains("ওটিপি"))) {
-            val code = OTP_CODE_REGEX.find(cleanText)?.groupValues?.get(1)
+        if (sensitive && (cleanText.contains("otp", ignoreCase = true) || cleanText.contains("verification code", ignoreCase = true) || cleanText.contains("ওটিপি"))) {
+            val code = extractOtpCode(cleanText)
             if (code != null) {
                 val otp = FreshOtp(cleanSender, code, now)
                 latestOtp = otp

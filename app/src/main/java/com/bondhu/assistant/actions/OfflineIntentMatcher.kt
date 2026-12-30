@@ -53,6 +53,13 @@ sealed class OfflineCommand {
  */
 object OfflineIntentMatcher {
 
+    private val timeFormat = object : ThreadLocal<SimpleDateFormat>() {
+        override fun initialValue(): SimpleDateFormat = SimpleDateFormat("h:mm a", Locale.ENGLISH)
+    }
+    private val dateFormat = object : ThreadLocal<SimpleDateFormat>() {
+        override fun initialValue(): SimpleDateFormat = SimpleDateFormat("EEEE, d MMMM", Locale.ENGLISH)
+    }
+
     private val TIME_REGEX = Regex(
         """(\d{1,2})(?::(\d{2}))?\s*(am|pm|টা|টার|সকাল|দুপুর|বিকাল|বিকেল|সন্ধ্যা|রাত)?""",
         RegexOption.IGNORE_CASE
@@ -156,8 +163,8 @@ object OfflineIntentMatcher {
         // Date / time instant answer
         if (hasAny(t, "what time", "time now", "কটা বাজে", "কয়টা বাজে", "সময় কত", "date today", "আজ কত তারিখ", "আজকের তারিখ")) {
             val now = Date()
-            val timeStr = SimpleDateFormat("h:mm a", Locale.ENGLISH).format(now)
-            val dateStr = SimpleDateFormat("EEEE, d MMMM", Locale.ENGLISH).format(now)
+            val timeStr = timeFormat.get()!!.format(now)
+            val dateStr = dateFormat.get()!!.format(now)
             return OfflineCommand.InstantReply("এখন সময় $timeStr, আজ $dateStr।")
         }
 

@@ -38,7 +38,12 @@ class VaultStore(context: Context) {
     fun verifyFamilyPin(pin: String): Boolean {
         val salt = prefs.getString(KEY_PIN_SALT, null) ?: return false
         val expected = prefs.getString(KEY_PIN_HASH, null) ?: return false
-        return CryptoVault.hashPin(pin.trim(), salt) == expected
+        val ok = CryptoVault.verifyPin(pin.trim(), salt, expected)
+        if (ok && CryptoVault.isLegacyPinHash(expected)) {
+            // Seamlessly upgrade legacy SHA-256 hash to 100,000-iteration PBKDF2!
+            setFamilyPin(pin.trim())
+        }
+        return ok
     }
 
     // ----- Vault Entries -----
