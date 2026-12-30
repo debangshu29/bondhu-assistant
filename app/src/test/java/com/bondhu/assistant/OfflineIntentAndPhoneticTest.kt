@@ -670,4 +670,40 @@ class OfflineIntentAndPhoneticTest {
         assertTrue(AutopilotParser.looksLikeMultiStepGoal("recharge my phone 349"))
         assertTrue(AutopilotParser.looksLikeMultiStepGoal("pay jio airfiber bill"))
     }
+
+    @Test
+    fun v220WhisperGarbledGuardOpenAndDoAndLocalIdMatch() {
+        // Real hallucinations from user's log MUST be rejected cleanly!
+        assertTrue(WavUtils.isGarbledTranscript("립카드 오븠인 구름"))
+        assertTrue(WavUtils.isGarbledTranscript("मिनिट से टैप करूँ"))
+        assertTrue(WavUtils.isGarbledTranscript("Привет друг"))
+        assertTrue(WavUtils.isGarbledTranscript("مرحبا"))
+        assertTrue(WavUtils.isGarbledTranscript("?"))
+        // Valid English, Bengali, and Banglish MUST be accepted!
+        assertTrue(!WavUtils.isGarbledTranscript("Open MyJio and recharge 349"))
+        assertTrue(!WavUtils.isGarbledTranscript("জোমাটো খুলে বিরিয়ানি দেখাও"))
+        assertTrue(!WavUtils.isGarbledTranscript("Flipkart Minutes open koro"))
+        assertTrue(!WavUtils.isGarbledTranscript("হ্যাঁ"))
+
+        // Real user commands from Copy All log MUST trigger Vision Agent!
+        assertTrue(AutopilotParser.looksLikeMultiStepGoal("Open my Jio and recharge on my phone number the 349 plan"))
+        assertTrue(AutopilotParser.looksLikeMultiStepGoal("আমি কি বল্লা মাই জিও খুলে প্লান্টা সেট করে উটার পেমিন্ট"))
+        assertTrue(AutopilotParser.looksLikeMultiStepGoal("open Amazon and pick one item and add to cart and go to the payment section"))
+        assertTrue(AutopilotParser.looksLikeMultiStepGoal("tap on Minutes"))
+        assertTrue(AutopilotParser.looksLikeMultiStepGoal("Flipkart Minutes open"))
+
+        // Local ID verification: confirms match WITHOUT leaking raw Consumer ID or phone number!
+        val bills = listOf(
+            HouseholdBillProfile("1", "Home WBSEDCL", BillCategory.ELECTRICITY, "WBSEDCL", "401234567", registeredPhone = "9876543210", enabled = true)
+        )
+        val report = PhoneEnvironmentInspector.buildLocalIdMatchReport(
+            screenText = "Consumer ID: 401234567\nMobile: +91 9876543210\nAmount Due: Rs 1240",
+            bills = bills,
+            vaultEntries = emptyList()
+        )
+        assertTrue(report.contains("Home WBSEDCL Consumer ID ✓ MATCHES"))
+        assertTrue(report.contains("Home WBSEDCL Mobile ✓ MATCHES"))
+        assertTrue(!report.contains("401234567"))
+        assertTrue(!report.contains("9876543210"))
+    }
 }

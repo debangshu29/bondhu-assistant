@@ -243,15 +243,16 @@ class BondhuEngine(private val appContext: Context) {
             usingWhisperForSession = false
             _ui.update {
                 it.copy(
-                    state = BondhuState.ERROR,
+                    state = BondhuState.SPEAKING,
                     replyText = message,
                     heardText = "",
                     countdownProgress = 0f,
                     countdownSecondsLeft = 0
                 )
             }
+            speaker.speak(message)
             mainHandler.postDelayed({
-                if (_ui.value.state == BondhuState.ERROR) {
+                if (_ui.value.state == BondhuState.SPEAKING) {
                     _ui.update { it.copy(state = BondhuState.IDLE) }
                 }
             }, 3500L)
@@ -288,12 +289,16 @@ class BondhuEngine(private val appContext: Context) {
         val keys = groqKeys()
         if (prefs.useGroqWhisper && !prefs.offlineOnlyMode && keys.isNotEmpty()) {
             usingWhisperForSession = true
-            val hint = ContactsHelper.readNameHintsForWhisper(appContext, prefs, vaultStore)
+            val hint = buildString {
+                append(ContactsHelper.readNameHintsForWhisper(appContext, prefs, vaultStore))
+                append(" Flipkart, Minutes, MyJio, Amazon, Zomato, Swiggy, Blinkit, Zepto, Meesho, Myntra, ")
+                append("Urban Company, Airtel, WBSEDCL, Indane, FASTag, AirFiber, recharge, plan, 349, tap, click, cart, payment.")
+            }.take(400)
+            // Force "bn" (or "en") so Whisper NEVER hallucinates Korean/Hindi/Russian on Banglish speech!
             val langCode = when {
                 preferBengali -> "bn"
                 prefs.languagePref == LanguagePref.ENGLISH_ONLY -> "en"
-                prefs.languagePref == LanguagePref.BENGALI_ONLY -> "bn"
-                else -> null // Auto-detect Banglish (Bengali + English mixed)
+                else -> "bn"
             }
             whisperListener.start(keys, hint, langCode)
         } else {
@@ -715,14 +720,21 @@ class BondhuEngine(private val appContext: Context) {
                     "\nWARNING: Screen did NOT change after last 2 actions! Do NOT repeat that step — try a different mark, TAP_XY, category, BACK, SCROLL, or ASK_USER!\n"
                 } else ""
 
-                // v2.1.0: Local SIM carrier + installed official apps + masked household bills (zero secrets!)
+                // v2.2.0: Local SIM carrier + ALL installed non-banking apps + masked ID match check (zero secrets!)
                 val envSnapshot = PhoneEnvironmentInspector.inspect(appContext)
-                val envContext = PhoneEnvironmentInspector.buildPromptContext(envSnapshot, vaultStore.loadHouseholdBills())
+                val savedBills = vaultStore.loadHouseholdBills()
+                val envContext = PhoneEnvironmentInspector.buildPromptContext(envSnapshot, savedBills)
+                val idCheckNote = PhoneEnvironmentInspector.buildLocalIdMatchReport(
+                    screenText = legendText,
+                    bills = savedBills,
+                    vaultEntries = vaultStore.loadEntries()
+                )
 
                 val stateText = buildString {
                     append("USER_GOAL: $autopilotGoal\n")
                     append("CURRENT_APP: $curPkg\n")
                     append("PHONE_ENV:\n$envContext\n")
+                    if (idCheckNote.isNotBlank()) append("LOCAL_ID_MATCH: $idCheckNote\n")
                     append("PREVIOUS_PLAN: $autopilotChecklist\n")
                     append("LAST_ACTION: $lastActionDesc\n")
                     if (autopilotHistory.isNotEmpty()) {
@@ -1215,14 +1227,20 @@ class BondhuEngine(private val appContext: Context) {
             val offlineCmd = OfflineIntentMatcher.match(trimmed)
                 ?: localEnglish?.let { OfflineIntentMatcher.match(it) }
 
-            // Multi-step continuous goals ("open Zomato and pick cheapest chicken biryani 4+",
-            // "open Rapido and book a ride to Tittagarh police station", "proceed to buy and tell payment options")
-            // go straight to TaskAutopilot whenever Auto-Tap Helper is ON!
+            // Multi-step continuous goals ("open MyJio and recharge 349", "open Amazon and add item to cart",
+            // "open Zomato and pick cheapest chicken biryani 4+", OR in-app actions like "tap on Minutes")
+            // go straight to v2.0/v2.2 Vision Agent whenever Auto-Tap Helper is ON!
             val helperReady = BondhuAccessibilityService.isEnabled(appContext)
+            val activePkgNow = if (helperReady) BondhuAccessibilityService.instance?.getActiveAppPackage().orEmpty() else ""
+            val isInsideThirdPartyApp = activePkgNow.isNotBlank() &&
+                activePkgNow != appContext.packageName &&
+                !activePkgNow.contains("launcher", ignoreCase = true) &&
+                !activePkgNow.contains("nexuslauncher", ignoreCase = true)
             val isComplexGoal = helperReady &&
                 !prefs.offlineOnlyMode &&
                 (AutopilotParser.looksLikeMultiStepGoal(trimmed) ||
-                    (localEnglish != null && AutopilotParser.looksLikeMultiStepGoal(localEnglish))) &&
+                    (localEnglish != null && AutopilotParser.looksLikeMultiStepGoal(localEnglish)) ||
+                    (isInsideThirdPartyApp && offlineCmd == null && trimmed.split(Regex("\\s+")).size >= 2)) &&
                 offlineCmd !is OfflineCommand.CallContactByName &&
                 offlineCmd !is OfflineCommand.WhatsAppCall &&
                 offlineCmd !is OfflineCommand.WhatsAppSend &&

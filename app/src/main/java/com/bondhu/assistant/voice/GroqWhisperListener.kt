@@ -88,6 +88,41 @@ object WavUtils {
             else -> "▮▮▮▮"
         }
     }
+
+    /**
+     * Rejects Whisper language hallucinations (e.g. Korean "립카드 오븠인 구름" or Cyrillic/Arabic/CJK)
+     * when the user is speaking Bengali, Banglish, or English!
+     * Pure helper so unit tests can verify every script.
+     */
+    fun isGarbledTranscript(text: String): Boolean {
+        val clean = text.trim()
+        if (clean.length < 2) return true
+        // Count letters from scripts impossible in Bengali / English / Banglish
+        var foreignCount = 0
+        var totalLetters = 0
+        for (ch in clean) {
+            if (!ch.isLetter()) continue
+            totalLetters++
+            val code = ch.code
+            val isAllowed = (code in 0x0041..0x007A) ||     // Basic Latin (English / Banglish)
+                (code in 0x0980..0x09FF) ||                 // Bengali
+                (code in 0x00C0..0x024F)                    // Occasional Latin accent
+            val isHardForeign = (code in 0xAC00..0xD7AF) || // Korean Hangul syllables
+                (code in 0x1100..0x11FF) ||                 // Korean Jamo
+                (code in 0x3130..0x318F) ||                 // Korean compat Jamo
+                (code in 0x4E00..0x9FFF) ||                 // CJK Chinese/Japanese Kanji
+                (code in 0x3040..0x30FF) ||                 // Japanese Hiragana/Katakana
+                (code in 0x0400..0x04FF) ||                 // Cyrillic
+                (code in 0x0600..0x06FF) ||                 // Arabic
+                (code in 0x0E00..0x0E7F)                    // Thai
+            if (isHardForeign || !isAllowed) {
+                foreignCount++
+            }
+        }
+        if (totalLetters == 0) return true
+        // If >= 1 hard foreign script character dominates (e.g. Korean / Devanagari mix like "मिनिट से टैप करूँ")
+        return foreignCount * 3 >= totalLetters
+    }
 }
 
 /**
@@ -410,10 +445,16 @@ class GroqWhisperListener(
             wavFile.delete()
             if (token != sessionToken) return@launch
             if (!transcript.isNullOrBlank()) {
-                usageTracker.recordWhisper(durationSec)
-                onFinalText(transcript.trim())
+                val cleaned = transcript.trim()
+                if (WavUtils.isGarbledTranscript(cleaned)) {
+                    logsStore.logActivity("Whisper rejected garbled speech: ${cleaned.take(30)}", "OFFLINE")
+                    onNoSpeech("Sorry, I didn't catch that clearly — please say it again.")
+                } else {
+                    usageTracker.recordWhisper(durationSec)
+                    onFinalText(cleaned)
+                }
             } else if (transcript != null && transcript.isBlank()) {
-                onNoSpeech("কথাটি বোঝা যায়নি — আবার ট্যাপ করে একটু পরিষ্কারভাবে বলুন।")
+                onNoSpeech("Sorry, I didn't catch that clearly — please tap and speak again.")
             } else {
                 onFallbackNeeded(errorMsg ?: "Groq Whisper failed")
             }

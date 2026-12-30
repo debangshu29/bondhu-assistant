@@ -10,8 +10,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Delete
@@ -105,12 +107,12 @@ fun HouseholdBillsTab(engine: BondhuEngine) {
                 env.installedTrustedApps.joinToString(", ") { it.second }
             }
             Text(
-                "Ready Official Apps: $appNames",
+                "Detected Apps (all non-banking apps): $appNames",
                 style = MaterialTheme.typography.bodySmall,
                 color = BondhuColors.MarigoldDark
             )
             Text(
-                "All Consumer IDs stay encrypted offline — only masked last-4 digits are shared with the Vision Agent.",
+                "How this helps: When you save a Mobile Number or Consumer ID below (encrypted on-phone), Bondhu checks that the app screen (MyJio, WBSEDCL, Indane, etc.) MATCHES your saved ID before paying — without ever sending the full ID to AI!",
                 style = MaterialTheme.typography.bodySmall,
                 color = BondhuColors.MutedInk
             )
@@ -286,9 +288,13 @@ private fun BillEditorDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        containerColor = BondhuColors.SoftCard,
         title = { Text(if (initial.nickname.isBlank()) "Add Household Bill" else "Edit Bill") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 OutlinedTextField(
                     value = nickname,
                     onValueChange = { nickname = it },
@@ -340,7 +346,11 @@ private fun BillEditorDialog(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
-                Text("Cycle", style = MaterialTheme.typography.labelMedium, color = BondhuColors.MutedInk)
+                Text(
+                    "Billing Cycle — how often this bill comes (e.g. Monthly for Mobile/AirFiber, Monthly or Quarterly for Electricity, Yearly for ITR).",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = BondhuColors.MutedInk
+                )
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     BillingCycle.entries.forEach { c ->
                         FilterChip(

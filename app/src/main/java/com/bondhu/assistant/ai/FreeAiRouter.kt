@@ -46,8 +46,15 @@ class FreeAiRouter(
         return System.currentTimeMillis() < until
     }
 
-    private fun markCooldown(providerId: String, model: String) {
-        cooldownUntilMs["$providerId:$model"] = System.currentTimeMillis() + RATE_LIMIT_COOLDOWN_MS
+    private fun markCooldown(providerId: String, model: String, durationMs: Long = RATE_LIMIT_COOLDOWN_MS) {
+        cooldownUntilMs["$providerId:$model"] = System.currentTimeMillis() + durationMs
+    }
+
+    private fun cooldownMsForStatusCode(code: Int): Long = when {
+        code == 404 || code == 400 -> 12 * 60 * 60 * 1000L // Retired/invalid model -> skip for 12h!
+        code == 429 -> RATE_LIMIT_COOLDOWN_MS              // Quota hit -> skip for 10m
+        code >= 500 || code == -1 -> 5 * 60 * 1000L        // Server error / timeout -> skip for 5m
+        else -> 2 * 60 * 1000L
     }
 
     suspend fun ask(userPrompt: String, conversationContext: String = ""): AiReplyResult =
@@ -124,15 +131,13 @@ class FreeAiRouter(
                                 success = true
                             )
                         } else {
-                            if (statusCode == 429) {
-                                markCooldown(slotId, modelName)
-                            }
+                            markCooldown(slotId, modelName, cooldownMsForStatusCode(statusCode))
                             logsStore.logNetworkAudit(
                                 provider = "${cfg.type.displayName} (Key #${kIdx + 1})",
                                 model = modelName,
                                 sanitizedPayload = combinedUser,
                                 redactionCount = sanitized.redactionCount,
-                                status = if (statusCode == 429) "LIMIT_429" else "ERROR"
+                                status = if (statusCode == 429) "LIMIT_429" else "ERROR_$statusCode"
                             )
                         }
                     }
@@ -198,8 +203,8 @@ class FreeAiRouter(
                             status = "OK"
                         )
                         return@withContext AiReplyResult(replyText.trim(), "${cfg.type.displayName} • $modelName", true)
-                    } else if (code == 429) {
-                        markCooldown(slotId, modelName)
+                    } else {
+                        markCooldown(slotId, modelName, cooldownMsForStatusCode(code))
                     }
                 }
             }
@@ -275,8 +280,8 @@ class FreeAiRouter(
                             "${cfg.type.displayName} Vision • Key #${kIdx + 1} • $modelName",
                             true
                         )
-                    } else if (code == 429) {
-                        markCooldown(slotId, modelName)
+                    } else {
+                        markCooldown(slotId, modelName, cooldownMsForStatusCode(code))
                     }
                 }
             }

@@ -1,12 +1,16 @@
 package com.bondhu.assistant.core
 
 import android.content.Context
+import android.content.Intent
+import android.content.pm.ApplicationInfo
 import android.os.Build
 import android.telephony.SubscriptionManager
 import android.telephony.TelephonyManager
 import com.bondhu.assistant.model.BillCategory
 import com.bondhu.assistant.model.HouseholdBillProfile
+import com.bondhu.assistant.model.VaultEntry
 import com.bondhu.assistant.privacy.OfficialSourceWhitelist
+import com.bondhu.assistant.privacy.PrivacyGatekeeper
 
 data class PhoneEnvironmentSnapshot(
     val simCarrier: String,
@@ -28,10 +32,38 @@ object PhoneEnvironmentInspector {
     fun inspect(context: Context): PhoneEnvironmentSnapshot {
         val carrier = detectSimCarrier(context)
         val pm = context.packageManager
-        val installed = OfficialSourceWhitelist.TRUSTED_PAYMENT_PACKAGES.entries
-            .filter { (pkg, _) -> pm.getLaunchIntentForPackage(pkg) != null }
-            .map { (pkg, label) -> pkg to label }
 
+        // Dynamically scan ALL launchable user-installed apps (NO hardcoded limit — catches Myntra, Meesho,
+        // Urban Company, Airtel, WowEats, BookMyShow, Ixigo, etc. automatically!), excluding banks/UPI & self!
+        val launcherIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        val resolved = try {
+            pm.queryIntentActivities(launcherIntent, 0)
+        } catch (_: Exception) {
+            emptyList()
+        }
+        val discovered = linkedMapOf<String, String>()
+        // First add verified whitelist hits so labels are crisp ("MyJio", "WBSEDCL Vidyut Sahayogi", etc.)
+        OfficialSourceWhitelist.TRUSTED_PAYMENT_PACKAGES.forEach { (pkg, label) ->
+            if (pm.getLaunchIntentForPackage(pkg) != null) {
+                discovered[pkg] = label
+            }
+        }
+        // Then add ALL remaining user-installed third-party apps (excluding banking/UPI/password apps & self)
+        for (ri in resolved) {
+            val pkg = ri.activityInfo?.packageName ?: continue
+            if (pkg == context.packageName || discovered.containsKey(pkg)) continue
+            if (PrivacyGatekeeper.isBlockedPackage(pkg)) continue
+            val isSys = ((ri.activityInfo?.applicationInfo?.flags ?: 0) and ApplicationInfo.FLAG_SYSTEM) != 0
+            if (isSys) continue
+            val label = try {
+                ri.loadLabel(pm).toString().trim().ifBlank { pkg.substringAfterLast('.') }
+            } catch (_: Exception) {
+                pkg.substringAfterLast('.')
+            }
+            discovered[pkg] = label
+        }
+
+        val installed = discovered.entries.map { it.key to it.value }
         val bestRecharge = pickBestRechargeApp(carrier, installed)
         val bestBbpsHub = installed.firstOrNull { (pkg, _) ->
             pkg == "com.jio.myjio" || pkg == "com.myairtelapp"
@@ -42,6 +74,37 @@ object PhoneEnvironmentInspector {
             bestRechargeApp = bestRecharge,
             bestBbpsBillHub = bestBbpsHub
         )
+    }
+
+    /**
+     * 100% LOCAL verification against saved Household Bills & Vault phone numbers!
+     * Tells the Vision Agent ONLY `✓ MATCHES` or `✗ CHECK` — ZERO raw digits ever leave the phone!
+     */
+    fun buildLocalIdMatchReport(
+        screenText: String,
+        bills: List<HouseholdBillProfile>,
+        vaultEntries: List<VaultEntry>
+    ): String {
+        val screenDigits = screenText.filter { it.isDigit() }
+        if (screenDigits.length < 4) return ""
+        val matches = mutableListOf<String>()
+        for (b in bills.filter { it.enabled }) {
+            val idDigits = b.consumerId.filter { it.isDigit() }
+            if (idDigits.length >= 6 && screenDigits.contains(idDigits)) {
+                matches.add("${b.nickname} Consumer ID ✓ MATCHES")
+            }
+            val phDigits = b.registeredPhone.filter { it.isDigit() }.takeLast(10)
+            if (phDigits.length == 10 && screenDigits.contains(phDigits)) {
+                matches.add("${b.nickname} Mobile ✓ MATCHES")
+            }
+        }
+        for (e in vaultEntries.filter { it.category == "PHONE" }) {
+            val phDigits = e.secretValue.filter { it.isDigit() }.takeLast(10)
+            if (phDigits.length == 10 && screenDigits.contains(phDigits) && matches.none { it.contains("Mobile ✓") }) {
+                matches.add("Saved ${e.label} Mobile ✓ MATCHES")
+            }
+        }
+        return matches.distinct().joinToString("; ")
     }
 
     /** Pure carrier-to-app selector (unit-testable!). */

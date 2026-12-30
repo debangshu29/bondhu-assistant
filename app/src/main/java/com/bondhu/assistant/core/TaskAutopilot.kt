@@ -28,12 +28,13 @@ object AutopilotParser {
         "and search", "and find", "and look", "and pick", "and select", "and choose",
         "and add", "and order", "and book", "and tell", "and continue", "and check", "and type",
         "and show", "and buy", "and get", "and open", "and see", "and compare", "and pay",
+        "and recharge", "and tap", "and click", "and go", "tap on", "click on", "go to payment",
         "cheapest", "lowest price", "best rated", "above 4", "4+", "4 star", "four star", "rated",
         "add to cart", "add to bag", "go to cart", "open cart", "proceed to buy", "proceed to checkout",
-        "place order", "billing amount", "payment options", "payment option", "bill amount", "total amount",
+        "place order", "billing amount", "payment options", "payment option", "payment section", "bill amount", "total amount",
         "book a ride", "book ride", "ride to", "ride till", "cab to", "auto to", "bike to",
-        "recharge my phone", "recharge phone", "select the plan", "pick a plan", "active plan", "current plan",
-        "airfiber", "air fiber", "jiofiber", "broadband", "fastag", "wbsedcl", "myjio", "flipkart minutes",
+        "recharge my phone", "recharge phone", "recharge on my", "select the plan", "pick a plan", "active plan", "current plan",
+        "airfiber", "air fiber", "jiofiber", "broadband", "fastag", "wbsedcl", "myjio", "flipkart minutes", "minutes",
         "pick the", "choose the", "select the", "cheapest ", "lowest ",
         "keep going", "continue to", "next page",
 
@@ -44,8 +45,9 @@ object AutopilotParser {
         "যোগ করো", "অ্যাড করো", "অ্যাড", "বেছে দাও", "বেছে নাও", "সিলেক্ট", "পছন্দ করো",
         "বুক", "বুক করো", "বুকিং", "রাইড", "ক্যাব", "অটো", "বাইক", "গাড়ি ডাকো", "ট্যাক্সি", "ভাড়া",
         "রিচার্জ", "প্ল্যান দেখাও", "প্ল্যান", "বিল কত", "বিল দাও", "বিল দেখো", "মোট দাম", "মোট টাকা", "টোটাল",
-        "পেমেন্ট অপশন", "কীভাবে পেমেন্ট", "পেমেন্ট পেজ", "চেকআউট", "চালিয়ে যাও", "এগিয়ে যাও", "পরের পেজ", "কন্টিনিউ",
+        "পেমেন্ট অপশন", "কীভাবে পেমেন্ট", "পেমেন্ট পেজ", "পেমেন্ট", "পেমিন্ট", "চেকআউট", "চালিয়ে যাও", "এগিয়ে যাও", "পরের পেজ", "কন্টিনিউ",
         "আনো", "আনিয়ে দাও", "ডেলিভারি", "নিয়ে এসো", "কী কী অপশন", "কোনটা ভালো", "দাম কত", "দাম দেখো", "দাম বলো",
+        "রিচার্চ", "প্লান", "প্লান্টা", "প্ল্যানটা", "মিনিট", "মিনিটস", "ট্যাপ", "ক্লিক",
 
         // Banglish (romanized Bengali) multi-step phrases
         "shosta", "sosta", "kom dam", "kom damer", "sobcheye kom", "bhalo rating",
@@ -73,10 +75,16 @@ object AutopilotParser {
         RegexOption.IGNORE_CASE
     )
 
+    private val OPEN_AND_DO_ENGLISH = Regex(
+        """(?i)\b(?:open|launch|go\s+to)\b.+\b(?:and|then)\b.+\b\w+"""
+    )
+
     fun looksLikeMultiStepGoal(rawText: String): Boolean {
         val low = rawText.trim().lowercase()
         if (low.length < 4) return false
         if (MULTI_STEP_CUES.any { low.contains(it) }) return true
+        // ANY "open X and Y" English command (e.g. "open my Jio and recharge on my phone number the 349 plan")!
+        if (OPEN_AND_DO_ENGLISH.containsMatchIn(low)) return true
         // Compound Bengali/Banglish request ("জোমাটো খুলে বিরিয়ানি দেখাও", "ব্লিঙ্কিট থেকে দুধ আনো", "র‍্যাপিডো খুলে টিটাগড় যাব")
         val words = low.split(Regex("\\s+")).filter { it.isNotBlank() }
         if (words.size >= 3 && BENGALI_COMPOUND_OPEN.containsMatchIn(low) && BENGALI_COMPOUND_ACTION.containsMatchIn(low)) {
