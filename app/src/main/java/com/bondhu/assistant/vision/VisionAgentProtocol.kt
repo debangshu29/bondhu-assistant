@@ -6,6 +6,7 @@ package com.bondhu.assistant.vision
 data class VisionDecision(
     val reflection: String,
     val checklist: String,
+    val note: String,
     val action: VisionAction
 )
 
@@ -75,9 +76,10 @@ object VisionAgentProtocol {
           • GREEN `[PHONE_1 ✓ 10 digits]` / `[AADHAAR_1 ✓ 12 digits]` / `[CARD_1 ✓ •••• 1234]` = ALREADY VERIFIED & MATCHED LOCALLY! Do NOT re-type them!
           • RED `[... ✗ EMPTY]` / `[... ✗ CHECK]` = EMPTY or WRONG! Fix or ask the user!
 
-        THINK IN 3 SHORT LINES (exact format, NO markdown, NO extra text!):
+        THINK IN 4 SHORT LINES (exact format, NO markdown, NO extra text!):
         REFLECT: <1 short sentence comparing BEFORE vs AFTER: did last step work? what app/tab/popup/items are ACTUALLY on screen?>
         PLAN: <short checklist using [✓] done and [ ] todo>
+        NOTE: <optional! save top candidate(s) seen on THIS screen so you don't forget after scrolling/switching apps — e.g. "[Zomato] Shawarma House ₹149 4.3★ coupon -₹40 = ~₹125" or "NONE">
         ACTION: <EXACTLY ONE command from below:>
         - OPEN_APP|<app name>                     (switch to or launch any non-banking app)
         - TAP_MARK|<#number>|<short reason>       (preferred! tap numbered orange box [#])
@@ -111,6 +113,17 @@ object VisionAgentProtocol {
             • If the user asks "what is the best / value-for-money recharge plan?" or "which item is good at low price?", visually compare 2–4 options shown on screen (₹ price, validity days, GB/day, or rating) and recommend the best one clearly via ACTION:ASK_USER asking if they want to choose it!
         16. USER LANGUAGE: Check USER_LANGUAGE_PREF — if "en", write ASK_USER and DONE in clear, simple English; otherwise follow the user's language (warm, simple Bengali for Bengali/Banglish speech).
         17. PURE GENERAL QUESTIONS: If the user just asks a general knowledge question (weather/fact/advice unrelated to controlling an app), answer concisely in 1 step using ACTION:DONE|<answer> without tapping any app!
+        18. DEEP SEARCH, FILTERS & COUPONS (WHOLE APP, NOT JUST 1 SCREENSHOT!):
+            When the user asks for "best value", "cheap but good", "low price + good shop", "apply/check coupons", or "best plan":
+            • Step A: Apply app Sort/Filter FIRST if visible (Price: Low to High, Rating 4.0+, Value / Popular / True 5G tabs on recharge apps!).
+            • Step B: SCROLL down 2–4 screens to inspect multiple real options — NEVER judge only from the first screenshot!
+            • Step C: On EVERY screen with a good candidate, record its exact [App] Shop/Brand + Item + ₹ Price + Rating/Validity/Size in `NOTE:` so you remember it in `NOTEBOOK`!
+            • Step D: When asked to check coupons/best final price, open the Cart / View Coupons / Offers / Apply Coupon section for the top finalist to compare REAL final payable price (item + delivery/platform fee − coupon)! Do NOT place order or pay!
+        19. CROSS-APP COMPARISON (2–4 APPS):
+            When the user asks to compare across apps (e.g., "compare chicken shawarma on food apps", "compare laptop on Amazon and Flipkart/Myntra"):
+            • Use ONLY apps listed in `PHONE_ENV: INSTALLED_TRUSTED_APPS` (check the 2–4 apps requested, or up to 3 relevant installed apps if they didn't name exact ones!).
+            • For EACH app: search -> apply filter/sort if helpful -> scroll 1–2 screens -> save top 1–2 finalists into `NOTE:` -> then call `OPEN_APP|<next app>`!
+            • Once all target apps are checked in `NOTEBOOK`, call `ACTION:ASK_USER` with a crisp side-by-side comparison of the top winners (app, shop/brand, ₹ price, rating, coupon/delivery note, and your honest best-value pick) and ask which one they want to open/order!
     """.trimIndent()
 
     fun parseDecision(rawOutput: String): VisionDecision {
@@ -119,6 +132,13 @@ object VisionAgentProtocol {
             ?.substringAfter(":")?.trim().orEmpty()
         val plan = lines.firstOrNull { it.startsWith("PLAN:", ignoreCase = true) }
             ?.substringAfter(":")?.trim().orEmpty()
+        val noteRaw = lines.firstOrNull { it.startsWith("NOTE:", ignoreCase = true) }
+            ?.substringAfter(":")?.trim().orEmpty()
+        val note = if (noteRaw.equals("NONE", ignoreCase = true) || noteRaw == "-" || noteRaw.equals("n/a", ignoreCase = true)) {
+            ""
+        } else {
+            noteRaw.take(200)
+        }
         val actionLine = lines.firstOrNull { it.startsWith("ACTION:", ignoreCase = true) }
             ?.substringAfter(":")?.trim()
             ?: lines.lastOrNull().orEmpty()
@@ -164,6 +184,6 @@ object VisionAgentProtocol {
             )
             else -> VisionAction.AskUser(actionLine.ifBlank { "পরের ধাপে কী করব বলুন?" })
         }
-        return VisionDecision(reflection = reflect, checklist = plan, action = action)
+        return VisionDecision(reflection = reflect, checklist = plan, note = note, action = action)
     }
 }

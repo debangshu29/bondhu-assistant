@@ -93,13 +93,14 @@ class BondhuEngine(private val appContext: Context) {
     private var pendingCardPayAmount: Int? = null
     private var pendingCashAppName: String = ""
 
-    // v2.0: Vision + Set-of-Mark + Before/After Reflector Autonomous Agent
+    // v2.4: Vision + Set-of-Mark + Before/After Reflector + Cross-App Deal Notebook
     private var autopilotGoal: String = ""
     private var autopilotChecklist: String = ""
     private val autopilotHistory = mutableListOf<String>()
+    private val autopilotNotebook = mutableListOf<String>()
     private var autopilotWaitingForAnswer: Boolean = false
     private var autopilotJob: Job? = null
-    private val maxAutopilotSteps = 25
+    private val maxAutopilotSteps = 45
 
     init {
         scope.launch {
@@ -325,6 +326,7 @@ class BondhuEngine(private val appContext: Context) {
         autopilotGoal = ""
         autopilotChecklist = ""
         autopilotHistory.clear()
+        autopilotNotebook.clear()
         autopilotWaitingForAnswer = false
         activeContextText = ""
         expectFollowUpAfterSpeak = false
@@ -652,6 +654,7 @@ class BondhuEngine(private val appContext: Context) {
             autopilotGoal = goal
             autopilotChecklist = "[ ] Start goal: $goal"
             autopilotHistory.clear()
+            autopilotNotebook.clear()
         }
         autopilotWaitingForAnswer = false
         logsStore.logActivity("Vision Agent ${if (resume) "resumed" else "started"}: ${goal.take(80)}", "VISION")
@@ -738,6 +741,11 @@ class BondhuEngine(private val appContext: Context) {
                     append("PHONE_ENV:\n$envContext\n")
                     if (idCheckNote.isNotBlank()) append("LOCAL_ID_MATCH: $idCheckNote\n")
                     append("PREVIOUS_PLAN: $autopilotChecklist\n")
+                    if (autopilotNotebook.isNotEmpty()) {
+                        append("NOTEBOOK (saved candidates across scrolls & apps — compare ALL before answering!):\n")
+                        append(autopilotNotebook.takeLast(18).joinToString("\n") { "- $it" })
+                        append("\n")
+                    }
                     append("LAST_ACTION: $lastActionDesc\n")
                     if (autopilotHistory.isNotEmpty()) {
                         append("RECENT_STEPS:\n${autopilotHistory.takeLast(6).joinToString("\n")}\n")
@@ -767,6 +775,11 @@ class BondhuEngine(private val appContext: Context) {
 
                 val decision = VisionAgentProtocol.parseDecision(aiRes.text)
                 if (decision.checklist.isNotBlank()) autopilotChecklist = decision.checklist
+                if (decision.note.isNotBlank() && autopilotNotebook.none { it.equals(decision.note, ignoreCase = true) }) {
+                    autopilotNotebook.add(decision.note)
+                    if (autopilotNotebook.size > 18) autopilotNotebook.removeAt(0)
+                    logsStore.logActivity("Saved note #$stepNum: ${decision.note.take(80)}", "COMPARE")
+                }
                 if (decision.reflection.isNotBlank()) {
                     logsStore.logActivity("Reflect #$stepNum: ${decision.reflection.take(80)}", "VISION")
                 }
@@ -870,6 +883,7 @@ class BondhuEngine(private val appContext: Context) {
                         autopilotGoal = ""
                         autopilotChecklist = ""
                         autopilotHistory.clear()
+                        autopilotNotebook.clear()
                         autopilotWaitingForAnswer = false
                         _ui.update { it.copy(activeTaskSummary = "") }
                         logsStore.logActivity("Vision DONE: ${act.summary.take(70)}", "VISION")
@@ -879,6 +893,7 @@ class BondhuEngine(private val appContext: Context) {
                     is VisionAction.RefuseBoundary -> {
                         autopilotGoal = ""
                         autopilotChecklist = ""
+                        autopilotNotebook.clear()
                         autopilotWaitingForAnswer = false
                         _ui.update { it.copy(activeTaskSummary = "") }
                         logsStore.logActivity("Vision REFUSED boundary: ${act.reason.take(60)}", "PRIVACY")

@@ -723,4 +723,35 @@ class OfflineIntentAndPhoneticTest {
         assertTrue(prompt.contains("USER_LANGUAGE_PREF"))
         assertTrue(prompt.contains("PURE GENERAL QUESTIONS"))
     }
+
+    @Test
+    fun v240DeepCompareNotebookAndCouponRules() {
+        val dNote = VisionAgentProtocol.parseDecision(
+            """
+            REFLECT: Scrolled Zomato search results for chicken shawarma.
+            PLAN: [✓] Search Zomato [ ] Check coupons [ ] Compare Ownly
+            NOTE: [Zomato] Shawarma House ₹149 4.3★ coupon -₹40 = ~₹125
+            ACTION:OPEN_APP|Ownly
+            """.trimIndent()
+        )
+        assertEquals("[Zomato] Shawarma House ₹149 4.3★ coupon -₹40 = ~₹125", dNote.note)
+        assertEquals(VisionAction.OpenApp("Ownly"), dNote.action)
+
+        val dEmptyNote = VisionAgentProtocol.parseDecision(
+            """
+            REFLECT: Closed promo banner.
+            PLAN: [ ] Search shawarma
+            NOTE: NONE
+            ACTION:TAP_MARK|5|Search bar
+            """.trimIndent()
+        )
+        assertEquals("", dEmptyNote.note)
+        assertEquals(VisionAction.TapMark(5, "Search bar"), dEmptyNote.action)
+
+        val prompt = VisionAgentProtocol.buildVisionSystemPrompt()
+        assertTrue(prompt.contains("DEEP SEARCH, FILTERS & COUPONS"))
+        assertTrue(prompt.contains("CROSS-APP COMPARISON"))
+        assertTrue(prompt.contains("NOTEBOOK"))
+        assertTrue(prompt.contains("View Coupons"))
+    }
 }

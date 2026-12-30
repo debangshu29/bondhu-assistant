@@ -322,7 +322,7 @@ class FreeAiRouter(
                     "generationConfig",
                     JSONObject()
                         .put("temperature", 0.2)
-                        .put("maxOutputTokens", 420)
+                        .put("maxOutputTokens", 520)
                 )
             }
             val (response, code) = postJson(url, body.toString(), emptyMap())
@@ -359,7 +359,7 @@ class FreeAiRouter(
             val body = JSONObject().apply {
                 put("model", model)
                 put("temperature", 0.2)
-                put("max_tokens", 420)
+                put("max_tokens", 520)
                 put(
                     "messages",
                     JSONArray()
