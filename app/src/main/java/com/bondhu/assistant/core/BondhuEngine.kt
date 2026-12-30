@@ -91,6 +91,13 @@ class BondhuEngine(private val appContext: Context) {
     private var pendingCardPayAmount: Int? = null
     private var pendingCashAppName: String = ""
 
+    // v1.1.0: Continuous multi-step Autonomous Task Agent state
+    private var autopilotGoal: String = ""
+    private val autopilotHistory = mutableListOf<String>()
+    private var autopilotWaitingForAnswer: Boolean = false
+    private var autopilotJob: Job? = null
+    private val maxAutopilotSteps = 12
+
     init {
         scope.launch {
             MessageInbox.messages.collectLatest { list ->
@@ -304,6 +311,11 @@ class BondhuEngine(private val appContext: Context) {
         speaker.stop()
         activeTaskJob?.cancel()
         activeTaskJob = null
+        autopilotJob?.cancel()
+        autopilotJob = null
+        autopilotGoal = ""
+        autopilotHistory.clear()
+        autopilotWaitingForAnswer = false
         activeContextText = ""
         expectFollowUpAfterSpeak = false
         BondhuAccessibilityService.clearGoal()
@@ -615,8 +627,157 @@ class BondhuEngine(private val appContext: Context) {
         }
     }
 
-    /** Phase 4: Opens the chosen app visibly on screen and types the search query cleanly! */
+    /**
+     * v1.1.0 Continuous Multi-Step Autonomous Agent Loop!
+     * Runs up to 12 observe -> think -> act steps seamlessly on screen without making the user tap repeatedly.
+     * Pauses ONLY when user choice/confirmation is needed (and auto-opens the mic to hear their reply!).
+     */
+    private fun startAutopilotLoop(goal: String, resume: Boolean) {
+        autopilotJob?.cancel()
+        if (!resume) {
+            autopilotGoal = goal
+            autopilotHistory.clear()
+        }
+        autopilotWaitingForAnswer = false
+        logsStore.logActivity("Autopilot ${if (resume) "resumed" else "started"}: ${goal.take(55)}", "AUTOPILOT")
+
+        autopilotJob = scope.launch {
+            val sysPrompt = AutopilotParser.buildAutopilotSystemPrompt()
+            for (stepNum in 1..maxAutopilotSteps) {
+                val svc = BondhuAccessibilityService.instance
+                if (svc == null) {
+                    respond("অ্যাপের ভেতরে কাজ করতে Family Setup → Auto-Tap Helper চালু করুন।")
+                    return@launch
+                }
+
+                // Update calm floating progress text
+                _ui.update {
+                    it.copy(
+                        state = BondhuState.WORKING,
+                        replyText = "Step $stepNum/$maxAutopilotSteps: কাজ করছি…",
+                        activeTaskSummary = goal.take(65)
+                    )
+                }
+
+                // Read rich live screen snapshot (prices, ratings, ₹ totals, editability!)
+                val snap = svc.captureRichScreenMap()
+                if (snap != null && snap.isBlocked) {
+                    logsStore.logActivity("Autopilot shielded bank/payment screen: ${snap.packageName}", "PRIVACY")
+                    autopilotGoal = ""
+                    autopilotHistory.clear()
+                    respond("এটি ব্যাংক বা পেমেন্ট/PIN স্ক্রিন — নিরাপত্তার জন্য থেমে গেছি। দয়া করে নিজে সম্পন্ন করুন বা বলুন 'Banking mode'।")
+                    return@launch
+                }
+
+                val recentHist = autopilotHistory.takeLast(6).joinToString("\n")
+                val statePrompt = buildString {
+                    append("USER_GOAL: $autopilotGoal\n")
+                    if (recentHist.isNotBlank()) append("STEPS_TAKEN_SO_FAR:\n$recentHist\n")
+                    append("LIVE_SCREEN:\n")
+                    append(snap?.compactText?.take(4200) ?: "(No app window visible — use STEP:OPEN_APP|<app>)")
+                }
+
+                val aiRes = aiRouter.askAutopilotStep(sysPrompt, statePrompt)
+                if (!aiRes.success) {
+                    autopilotGoal = ""
+                    respond(aiRes.text)
+                    return@launch
+                }
+
+                when (val step = AutopilotParser.parseStep(aiRes.text)) {
+                    is AutopilotStep.OpenApp -> {
+                        val msg = PhoneActions.openAnyInstalledApp(appContext, step.appName)
+                        autopilotHistory.add("Step $stepNum: Opened ${step.appName}")
+                        _ui.update { it.copy(state = BondhuState.WORKING, replyText = msg) }
+                        AutopilotTiming.pauseSafely(2100L)
+                    }
+                    is AutopilotStep.Tap -> {
+                        val el = svc.getElementByIndex(step.index)
+                        val label = el?.label.orEmpty().ifBlank { step.reason }
+                        if (AutopilotParser.isRiskyButtonLabel(label) || AutopilotParser.isRiskyButtonLabel(step.reason)) {
+                            autopilotWaitingForAnswer = true
+                            _ui.update { it.copy(activeTaskSummary = "") }
+                            respond("পরের বাটনটি হলো '${label.take(45)}' — আমি কি এগিয়ে যাব? Yes বা No বলুন।", openFollowUp = true)
+                            return@launch
+                        }
+                        // Briefly collapse floating card so the tap lands straight on the app!
+                        _ui.update { it.copy(state = BondhuState.IDLE) }
+                        AutopilotTiming.pauseSafely(180L)
+                        val (ok, tapped) = svc.tapElementByIndex(step.index)
+                        autopilotHistory.add("Step $stepNum: Tapped #${step.index} \"${tapped.take(36)}\" (ok=$ok)")
+                        AutopilotTiming.pauseSafely(1450L)
+                    }
+                    is AutopilotStep.TypeAndSearch -> {
+                        _ui.update { it.copy(state = BondhuState.IDLE) }
+                        AutopilotTiming.pauseSafely(180L)
+                        val ok = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                            val byIdx = if (step.index > 0) svc.smartTypeAndSubmit(step.index, step.text, step.submit) else false
+                            if (byIdx) true else svc.typeIntoBestOpenInput(step.text, step.submit)
+                        }
+                        autopilotHistory.add("Step $stepNum: Typed \"${step.text}\" submit=${step.submit} (ok=$ok)")
+                        if (!ok) {
+                            autopilotWaitingForAnswer = true
+                            _ui.update { it.copy(activeTaskSummary = "") }
+                            respond("সার্চ বক্সটি খুঁজে লিখতে পারিনি। সার্চ বক্সে একবার ট্যাপ করে বলুন 'আবার চেষ্টা করো' বা কী করব বলুন।", openFollowUp = true)
+                            return@launch
+                        }
+                        AutopilotTiming.pauseSafely(1900L)
+                    }
+                    is AutopilotStep.Scroll -> {
+                        _ui.update { it.copy(state = BondhuState.IDLE) }
+                        AutopilotTiming.pauseSafely(180L)
+                        val ok = svc.scrollCurrentScreen(step.direction)
+                        autopilotHistory.add("Step $stepNum: Scrolled ${step.direction} (ok=$ok)")
+                        AutopilotTiming.pauseSafely(1150L)
+                    }
+                    AutopilotStep.Back -> {
+                        svc.goBack()
+                        autopilotHistory.add("Step $stepNum: Pressed Back")
+                        AutopilotTiming.pauseSafely(1100L)
+                    }
+                    is AutopilotStep.AskUser -> {
+                        // Pause cleanly, speak question aloud, AND auto-open the mic!
+                        autopilotWaitingForAnswer = true
+                        _ui.update { it.copy(activeTaskSummary = "") }
+                        logsStore.logActivity("Autopilot asked user: ${step.question.take(55)}", "AUTOPILOT")
+                        respond(step.question, openFollowUp = true)
+                        return@launch
+                    }
+                    is AutopilotStep.Done -> {
+                        autopilotGoal = ""
+                        autopilotHistory.clear()
+                        autopilotWaitingForAnswer = false
+                        _ui.update { it.copy(activeTaskSummary = "") }
+                        logsStore.logActivity("Autopilot completed: ${step.summary.take(55)}", "AUTOPILOT")
+                        respond(step.summary, openFollowUp = false)
+                        return@launch
+                    }
+                    is AutopilotStep.RawReply -> {
+                        autopilotWaitingForAnswer = step.text.trim().endsWith("?")
+                        _ui.update { it.copy(activeTaskSummary = "") }
+                        respond(step.text, openFollowUp = autopilotWaitingForAnswer)
+                        return@launch
+                    }
+                }
+            }
+
+            // Reached max step budget safely without looping forever
+            autopilotWaitingForAnswer = true
+            _ui.update { it.copy(activeTaskSummary = "") }
+            respond("১২টি ধাপ সম্পন্ন করেছি। এরপর কী করতে চান বলুন?", openFollowUp = true)
+        }
+    }
+
+    /** Phase 4: Opens the chosen app visibly on screen and hands off to Autopilot (or simple search)! */
     private fun launchVisibleInAppSearch(plan: SmartSearchPlan) {
+        if (BondhuAccessibilityService.isEnabled(appContext) && !prefs.offlineOnlyMode) {
+            val extra = buildString {
+                if (plan.wantsCheapest) append(" cheapest lowest price")
+                if (plan.minRating != null) append(" rated ${plan.minRating}+")
+            }
+            startAutopilotLoop("Open ${plan.appName} and search ${plan.searchText}$extra", resume = false)
+            return
+        }
         if (BondhuAccessibilityService.isEnabled(appContext)) {
             BondhuAccessibilityService.armGoal(
                 type = PendingGoalType.VISIBLE_IN_APP_SEARCH,
@@ -884,6 +1045,20 @@ class BondhuEngine(private val appContext: Context) {
                 }
             }
 
+            // Step 2.2: If Autopilot paused to ask a question, seamlessly RESUME the same multi-step goal!
+            if (autopilotWaitingForAnswer && autopilotGoal.isNotBlank() && _ui.value.pendingConfirmation == null) {
+                val low = trimmed.lowercase()
+                if (low in setOf("stop", "cancel", "no stop", "থামো", "বাদ দাও", "বন্ধ করো")) {
+                    stopAll()
+                    speaker.speak("ঠিক আছে, থেমে গেছি।")
+                    return@launch
+                }
+                autopilotWaitingForAnswer = false
+                autopilotHistory.add("User answered: $trimmed")
+                startAutopilotLoop(autopilotGoal, resume = true)
+                return@launch
+            }
+
             // Step 2.5: Phase 4 Smart Pre-Search Clarification reply ("no, just laptop" or "HP under 40k")
             val waitingSearch = pendingSearchPlan
             if (waitingSearch != null && _ui.value.pendingConfirmation == null) {
@@ -902,6 +1077,32 @@ class BondhuEngine(private val appContext: Context) {
             // Pass B: ML Kit offline English translation (catches ANY natural Bengali phrasing!)
             val offlineCmd = OfflineIntentMatcher.match(trimmed)
                 ?: localEnglish?.let { OfflineIntentMatcher.match(it) }
+
+            // Multi-step continuous goals ("open Zomato and pick cheapest chicken biryani 4+",
+            // "open Rapido and book a ride to Tittagarh police station", "proceed to buy and tell payment options")
+            // go straight to TaskAutopilot whenever Auto-Tap Helper is ON!
+            val helperReady = BondhuAccessibilityService.isEnabled(appContext)
+            val isComplexGoal = helperReady &&
+                !prefs.offlineOnlyMode &&
+                (AutopilotParser.looksLikeMultiStepGoal(trimmed) ||
+                    (localEnglish != null && AutopilotParser.looksLikeMultiStepGoal(localEnglish))) &&
+                offlineCmd !is OfflineCommand.CallContactByName &&
+                offlineCmd !is OfflineCommand.WhatsAppCall &&
+                offlineCmd !is OfflineCommand.WhatsAppSend &&
+                offlineCmd !is OfflineCommand.CallFamily &&
+                offlineCmd !is OfflineCommand.OpenCamera &&
+                offlineCmd !is OfflineCommand.TakePhoto &&
+                offlineCmd !is OfflineCommand.PauseHelperForBanking &&
+                offlineCmd !is OfflineCommand.StopSpeakingOrCancel &&
+                offlineCmd !is OfflineCommand.PlayYouTube
+
+            if (isComplexGoal) {
+                val goalText = if (localEnglish != null && localEnglish.lowercase() != trimmed.lowercase()) {
+                    "$trimmed (meaning: $localEnglish)"
+                } else trimmed
+                startAutopilotLoop(goalText, resume = false)
+                return@launch
+            }
 
             val decision = ContextCoordinator.decide(
                 activeTask = activeContextText,
@@ -1272,9 +1473,15 @@ class BondhuEngine(private val appContext: Context) {
                 if (svc == null || text.isBlank()) {
                     respond("Auto-Tap Helper চালু নেই।")
                 } else {
-                    val ok = svc.typeIntoElement(idx, text)
-                    logsStore.logActivity("Typed into #$idx", "SCREEN")
-                    respond(if (ok) "লিখে দিয়েছি: \"$text\"" else "বক্সে লিখতে পারিনি।")
+                    _ui.update { it.copy(state = BondhuState.IDLE) }
+                    scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                        kotlinx.coroutines.delay(180L)
+                        val ok = svc.smartTypeAndSubmit(idx, text, submitSearch = true)
+                        logsStore.logActivity("Smart typed into #$idx: $text", "SCREEN")
+                        mainHandler.post {
+                            respond(if (ok) "লিখে সার্চ করেছি: \"$text\"" else "বক্সে লিখতে পারিনি।")
+                        }
+                    }
                 }
                 true
             }

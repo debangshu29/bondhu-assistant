@@ -149,6 +149,67 @@ class FreeAiRouter(
             )
         }
 
+    /**
+     * Ultra-fast single-step planner for `TaskAutopilot`!
+     * Prefers Groq first (~0.3s/step, 1,000 free calls/day!) -> Gemini -> OpenRouter fallback.
+     * Always scrubs outgoing screen text through `PrivacyGatekeeper` and logs to "What Went Online?".
+     */
+    suspend fun askAutopilotStep(
+        systemPrompt: String,
+        userStatePrompt: String
+    ): AiReplyResult = withContext(Dispatchers.IO) {
+        val sanitized = PrivacyGatekeeper.sanitizeForCloud(
+            rawText = userStatePrompt,
+            vaultEntries = vaultStore.loadEntries(),
+            emergencyPhone = prefs.emergencyContactPhone
+        )
+        if (prefs.offlineOnlyMode) {
+            return@withContext AiReplyResult("STEP:ASK_USER|Offline mode is ON — please turn it off to run multi-step app tasks.", "OFFLINE", false)
+        }
+        val ordered = vaultStore.loadProviders()
+            .filter { it.enabled && it.apiKey.isNotBlank() }
+            .sortedBy {
+                when (it.type) {
+                    AiProviderType.GROQ -> 0      // Fastest for multi-step screen loops!
+                    AiProviderType.GEMINI -> 1
+                    AiProviderType.OPENROUTER -> 2
+                }
+            }
+        if (ordered.isEmpty()) {
+            return@withContext AiReplyResult(noKeyMessage(), "NONE", false)
+        }
+        for (cfg in ordered) {
+            val keys = listOf(cfg.apiKey, cfg.backupApiKey).map { it.trim() }.filter { it.isNotBlank() }.distinct()
+            val models = (listOf(cfg.model.ifBlank { cfg.type.defaultModel }) + cfg.type.fallbackModels)
+                .map { it.trim() }.filter { it.isNotBlank() }.distinct()
+            for ((kIdx, activeKey) in keys.withIndex()) {
+                for (modelName in models) {
+                    val slotId = "${cfg.type.id}_auto_k${kIdx + 1}"
+                    if (isOnCooldown(slotId, modelName)) continue
+                    val (replyText, code) = callProviderWithCode(
+                        cfg = cfg.copy(apiKey = activeKey, model = modelName),
+                        systemPrompt = systemPrompt,
+                        userMessage = sanitized.sanitizedText
+                    )
+                    if (replyText != null) {
+                        usageTracker.recordChatCall(cfg.type.id)
+                        logsStore.logNetworkAudit(
+                            provider = "${cfg.type.displayName} Autopilot (Key #${kIdx + 1})",
+                            model = modelName,
+                            sanitizedPayload = sanitized.sanitizedText.take(400),
+                            redactionCount = sanitized.redactionCount,
+                            status = "OK"
+                        )
+                        return@withContext AiReplyResult(replyText.trim(), "${cfg.type.displayName} • $modelName", true)
+                    } else if (code == 429) {
+                        markCooldown(slotId, modelName)
+                    }
+                }
+            }
+        }
+        AiReplyResult(fallbackErrorMessage(), "ERROR", false)
+    }
+
     suspend fun testProvider(cfg: AiProviderConfig): Pair<Boolean, String> =
         withContext(Dispatchers.IO) {
             if (cfg.apiKey.isBlank()) return@withContext false to "API key is empty."

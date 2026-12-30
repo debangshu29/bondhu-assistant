@@ -237,6 +237,213 @@ class BondhuAccessibilityService : AccessibilityService() {
     }
 
     /**
+     * Rich screen snapshot for `TaskAutopilot` (up to 70 interactive nodes + INFO price/rating/total lines!).
+     * Captures exact prices (₹), ratings (4.2★), delivery addresses, billing totals, and real editability.
+     * Strictly blocked on banking/UPI/password/PIN screens via `PrivacyGatekeeper`.
+     */
+    fun captureRichScreenMap(): ScreenSnapshot? {
+        val root = getTargetAppRoot() ?: return null
+        val pkg = root.packageName?.toString().orEmpty()
+        if (pkg.isBlank()) return null
+        if (PrivacyGatekeeper.isBlockedPackage(pkg)) {
+            lastCapturedElements = emptyList()
+            lastCapturedPackage = pkg
+            return ScreenSnapshot(pkg, isBlocked = true, emptyList(), "")
+        }
+
+        val dm = resources.displayMetrics
+        val screenH = dm.heightPixels.coerceAtLeast(1)
+        val collected = mutableListOf<ScreenElement>()
+        val infoSnippets = linkedSetOf<String>()
+        val rect = Rect()
+        val seenKeys = mutableSetOf<String>()
+
+        val q = ArrayDeque<AccessibilityNodeInfo>()
+        q.add(root)
+        var visited = 0
+        while (q.isNotEmpty() && visited < 650 && collected.size < 70) {
+            val n = q.removeFirst()
+            visited++
+            if (n.isVisibleToUser) {
+                val interactive = n.isClickable || n.isEditable || n.isScrollable
+                if (interactive) {
+                    n.getBoundsInScreen(rect)
+                    if (rect.width() >= dpPx(20) && rect.height() >= dpPx(20)) {
+                        val label = collectRichLabel(n).take(160)
+                        val isUseful = label.isNotBlank() || n.isEditable ||
+                            (n.isClickable && rect.width() >= dpPx(90) && rect.height() >= dpPx(56))
+                        if (isUseful) {
+                            val dedupe = "${rect.left / 18}:${rect.top / 18}:${label.take(28)}"
+                            if (seenKeys.add(dedupe)) {
+                                val role = when {
+                                    n.isEditable -> "input"
+                                    n.isScrollable && !n.isClickable -> "scroll"
+                                    rect.height() >= dpPx(95) && rect.width() >= dpPx(180) -> "card"
+                                    else -> "btn"
+                                }
+                                collected.add(
+                                    ScreenElement(
+                                        index = 0,
+                                        role = role,
+                                        label = label.ifBlank { "(button)" },
+                                        bounds = Rect(rect),
+                                        isEditable = n.isEditable,
+                                        isScrollable = n.isScrollable,
+                                        nodeRef = n
+                                    )
+                                )
+                            }
+                        }
+                    }
+                } else if (infoSnippets.size < 18) {
+                    val txt = n.text?.toString()?.trim().orEmpty()
+                    if (txt.length in 2..90 && (
+                            txt.contains("₹") || txt.contains("Rs", ignoreCase = true) ||
+                                txt.contains("total", ignoreCase = true) ||
+                                txt.contains("amount", ignoreCase = true) ||
+                                txt.contains("fee", ignoreCase = true) ||
+                                txt.contains("rating", ignoreCase = true) ||
+                                txt.contains("deliver", ignoreCase = true) ||
+                                txt.contains("address", ignoreCase = true) ||
+                                txt.contains("cash", ignoreCase = true) ||
+                                txt.contains("wallet", ignoreCase = true) ||
+                                txt.contains("card", ignoreCase = true) ||
+                                Regex("""\b[345]\.\d\b""").containsMatchIn(txt)
+                            )
+                    ) {
+                        infoSnippets.add(txt)
+                    }
+                }
+            }
+            for (i in 0 until n.childCount) n.getChild(i)?.let { q.add(it) }
+        }
+
+        val sorted = collected
+            .sortedWith(compareBy({ it.bounds.top / 36 }, { it.bounds.left }))
+            .mapIndexed { idx, e -> e.copy(index = idx + 1) }
+
+        lastCapturedElements = sorted
+        lastCapturedPackage = pkg
+
+        val lines = buildString {
+            append("CURRENT_APP: $pkg\n")
+            if (infoSnippets.isNotEmpty()) {
+                append("VISIBLE_KEY_INFO: ${infoSnippets.joinToString(" | ")}\n")
+            }
+            sorted.forEach { el ->
+                val yPct = ((el.bounds.centerY().toFloat() / screenH) * 100).toInt().coerceIn(0, 100)
+                val editTag = if (el.isEditable) " [EDITABLE]" else ""
+                append("[${el.index}] ${el.role}$editTag \"${el.label}\" (y=${yPct}%)\n")
+            }
+        }
+        if (PrivacyGatekeeper.isSensitivePaymentScreen(pkg, lines)) {
+            lastCapturedElements = emptyList()
+            return ScreenSnapshot(pkg, isBlocked = true, emptyList(), "")
+        }
+        return ScreenSnapshot(pkg, isBlocked = false, sorted, lines.trim())
+    }
+
+    /**
+     * Bulletproof search-box typer that works on Amazon, Flipkart, Zomato, Swiggy, Rapido, Uber, Ola!
+     * If `[index]` is a FAKE clickable search bar (not `isEditable`), taps it FIRST, waits for the
+     * real EditText screen to slide open, types `text`, and submits IME Enter/Search automatically!
+     */
+    fun smartTypeAndSubmit(
+        index: Int,
+        text: String,
+        submitSearch: Boolean = true
+    ): Boolean {
+        val el = getElementByIndex(index)
+        val node = el?.nodeRef
+
+        // Case A: Element IS already a real editable input!
+        if (el != null && el.isEditable && node != null) {
+            return fillAndMaybeSubmit(node, text, submitSearch)
+        }
+
+        // Case B: Element is a fake clickable search bar (Amazon/Flipkart/Zomato/Rapido!) -> tap it FIRST!
+        if (el != null) {
+            tapNodeOrGesture(node, el.bounds)
+        }
+        try {
+            Thread.sleep(750L)
+        } catch (_: InterruptedException) {
+            return false
+        }
+
+        // Re-read the freshly opened search screen and find the real focused/editable input!
+        val freshRoot = getTargetAppRoot() ?: return false
+        val realInput = findBestEditableInput(freshRoot) ?: return false
+        return fillAndMaybeSubmit(realInput, text, submitSearch)
+    }
+
+    /** Tries to type into ANY currently focused or visible search box even without an index! */
+    fun typeIntoBestOpenInput(text: String, submitSearch: Boolean = true): Boolean {
+        val root = getTargetAppRoot() ?: return false
+        val input = findBestEditableInput(root) ?: return false
+        return fillAndMaybeSubmit(input, text, submitSearch)
+    }
+
+    private fun findBestEditableInput(root: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+        val q = ArrayDeque<AccessibilityNodeInfo>()
+        q.add(root)
+        var focusedInput: AccessibilityNodeInfo? = null
+        var searchInput: AccessibilityNodeInfo? = null
+        var anyInput: AccessibilityNodeInfo? = null
+        while (q.isNotEmpty()) {
+            val n = q.removeFirst()
+            if (n.isVisibleToUser && n.isEditable) {
+                if (n.isFocused) focusedInput = n
+                val desc = (n.hintText?.toString().orEmpty() + " " + n.contentDescription?.toString().orEmpty()).lowercase()
+                if (desc.contains("search") || desc.contains("find") || desc.contains("where") ||
+                    desc.contains("drop") || desc.contains("destination") || desc.contains("dish") ||
+                    desc.contains("product") || desc.contains("location")
+                ) {
+                    searchInput = n
+                }
+                if (anyInput == null) anyInput = n
+            }
+            for (i in 0 until n.childCount) n.getChild(i)?.let { q.add(it) }
+        }
+        return focusedInput ?: searchInput ?: anyInput
+    }
+
+    private fun fillAndMaybeSubmit(node: AccessibilityNodeInfo, text: String, submit: Boolean): Boolean {
+        node.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+        val args = Bundle().apply {
+            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
+        }
+        val typed = node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+        if (!typed) return false
+        if (submit) {
+            try {
+                Thread.sleep(250L)
+            } catch (_: InterruptedException) {
+            }
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+                node.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
+            }
+        }
+        return true
+    }
+
+    private fun collectRichLabel(node: AccessibilityNodeInfo): String {
+        val sb = StringBuilder()
+        val stack = ArrayDeque<AccessibilityNodeInfo>()
+        stack.add(node)
+        var visited = 0
+        while (stack.isNotEmpty() && visited < 40) {
+            val cur = stack.removeFirst()
+            visited++
+            cur.hintText?.let { if (it.isNotBlank() && sb.length < 160) sb.append(it).append(' ') }
+            cur.contentDescription?.let { if (it.isNotBlank() && sb.length < 160) sb.append(it).append(' ') }
+            cur.text?.let { if (it.isNotBlank() && sb.length < 160) sb.append(it).append(' ') }
+            for (i in 0 until cur.childCount) cur.getChild(i)?.let { stack.add(it) }
+        }
+        return sb.toString().replace(Regex("\\s+"), " ").trim()
+    }
+
+    /**
      * Reads visible elements & raw text STRICTLY ON-DEVICE IN RAM (never sent to AI!).
      * Used exclusively by Phase 4 CheckoutFeeInspector and SafeCardPaymentEngine.
      */

@@ -10,6 +10,8 @@ import com.bondhu.assistant.actions.PaymentGateDecision
 import com.bondhu.assistant.actions.SafeCardPaymentEngine
 import com.bondhu.assistant.actions.SmartSearchAssistant
 import com.bondhu.assistant.actions.VaultFormFiller
+import com.bondhu.assistant.core.AutopilotParser
+import com.bondhu.assistant.core.AutopilotStep
 import com.bondhu.assistant.model.VaultCard
 import com.bondhu.assistant.model.VaultEntry
 import com.bondhu.assistant.privacy.AppLegitimacyChecker
@@ -375,5 +377,42 @@ class OfflineIntentAndPhoneticTest {
         assertTrue(!scrubbed.sanitizedText.contains("9876543210"))
         assertTrue(!scrubbed.sanitizedText.contains("482910"))
         assertTrue(scrubbed.redactionCount >= 5)
+    }
+
+    @Test
+    fun v11AutopilotClassifierAndStepParser() {
+        // Multi-step goal detection
+        assertTrue(AutopilotParser.looksLikeMultiStepGoal("open Zomato and search for the cheapest chicken biryani above 4 rating"))
+        assertTrue(AutopilotParser.looksLikeMultiStepGoal("open Rapido and book a ride till Tittagarh police station"))
+        assertTrue(AutopilotParser.looksLikeMultiStepGoal("proceed to buy and tell me the billing amount and payment options"))
+        assertTrue(AutopilotParser.looksLikeMultiStepGoal("open Amazon and find laptop"))
+        assertTrue(!AutopilotParser.looksLikeMultiStepGoal("Call Maa"))
+        assertTrue(!AutopilotParser.looksLikeMultiStepGoal("Volume up"))
+
+        // Step parsing
+        val sOpen = AutopilotParser.parseStep("STEP:OPEN_APP|Rapido") as AutopilotStep.OpenApp
+        assertEquals("Rapido", sOpen.appName)
+        val sType = AutopilotParser.parseStep("STEP:TYPE_SEARCH|3|chicken biryani") as AutopilotStep.TypeAndSearch
+        assertEquals(3, sType.index)
+        assertEquals("chicken biryani", sType.text)
+        assertTrue(sType.submit)
+        val sDrop = AutopilotParser.parseStep("STEP:TYPE|2|Tittagarh police station") as AutopilotStep.TypeAndSearch
+        assertEquals(2, sDrop.index)
+        assertTrue(!sDrop.submit)
+        val sTap = AutopilotParser.parseStep("STEP:TAP|7|Continue button") as AutopilotStep.Tap
+        assertEquals(7, sTap.index)
+        val sAsk = AutopilotParser.parseStep("STEP:ASK_USER|Bike ₹45, Auto ₹78, Cab ₹140 — কোনটা নেবেন?") as AutopilotStep.AskUser
+        assertTrue(sAsk.question.contains("₹45"))
+        val sDone = AutopilotParser.parseStep("STEP:DONE|Added cheapest chicken shawarma!") as AutopilotStep.Done
+        assertTrue(sDone.summary.contains("shawarma"))
+
+        // Risky button detection
+        assertTrue(AutopilotParser.isRiskyButtonLabel("Place your order"))
+        assertTrue(AutopilotParser.isRiskyButtonLabel("Confirm booking"))
+        assertTrue(AutopilotParser.isRiskyButtonLabel("Book Bike"))
+        assertTrue(AutopilotParser.isRiskyButtonLabel("Pay now"))
+        assertTrue(!AutopilotParser.isRiskyButtonLabel("Proceed to buy"))
+        assertTrue(!AutopilotParser.isRiskyButtonLabel("Continue"))
+        assertTrue(!AutopilotParser.isRiskyButtonLabel("Add to cart"))
     }
 }
