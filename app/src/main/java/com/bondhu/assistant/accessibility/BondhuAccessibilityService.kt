@@ -2,15 +2,30 @@ package com.bondhu.assistant.accessibility
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.ComponentName
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.Path
 import android.graphics.Rect
+import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
 import android.provider.Settings
+import android.view.Display
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import com.bondhu.assistant.model.VaultCard
+import com.bondhu.assistant.model.VaultEntry
+import com.bondhu.assistant.overlay.FloatingBondhuService
 import com.bondhu.assistant.privacy.PrivacyGatekeeper
+import com.bondhu.assistant.vision.PrivacyBadgeBuilder
+import com.bondhu.assistant.vision.VisionFrame
+import kotlin.coroutines.resume
+import kotlinx.coroutines.suspendCancellableCoroutine
 
 enum class PendingGoalType {
     WA_SEND_MESSAGE,
@@ -57,8 +72,10 @@ data class ScreenSnapshot(
 class BondhuAccessibilityService : AccessibilityService() {
 
     private var lastActionMs = 0L
+    private var lastScreenshotMs = 0L
     private var lastCapturedElements: List<ScreenElement> = emptyList()
     private var lastCapturedPackage: String = ""
+    private val mainHandler = Handler(Looper.getMainLooper())
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -413,19 +430,134 @@ class BondhuAccessibilityService : AccessibilityService() {
         return focusedInput ?: searchInput ?: anyInput
     }
 
+    /** Taps a normalized 0..1000 coordinate directly (for unlabelled custom icons, popup ×, etc.). */
+    fun tapNormalized(normX: Int, normY: Int): Boolean {
+        val dm = resources.displayMetrics
+        val x = (normX.coerceIn(0, 1000) / 1000f) * dm.widthPixels
+        val y = (normY.coerceIn(0, 1000) / 1000f) * dm.heightPixels
+        val path = Path().apply { moveTo(x, y) }
+        return dispatchSimpleGesture(path, 75L)
+    }
+
+    /**
+     * Silent live screenshot (Android 11+ / API 30) with:
+     * - HARD privacy block BEFORE calling takeScreenshot() on banking/UPI/password apps!
+     * - Overlay temporarily hidden (65ms) and ALWAYS restored in success & failure callbacks!
+     * - >= 450ms rate-limit cooldown (avoids ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT)
+     * - Immediate HardwareBuffer.close() & Bitmap.recycle() (zero leaks on 4 GB RAM!)
+     * - Smart Labeled Placeholder Badges painted over sensitive fields + Set-of-Mark numbered boxes!
+     */
+    suspend fun captureVisionFrame(
+        vaultEntries: List<VaultEntry>,
+        cards: List<VaultCard>
+    ): VisionFrame? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
+        val snap = captureRichScreenMap() ?: return null
+        if (snap.isBlocked || PrivacyGatekeeper.isBlockedPackage(snap.packageName)) return null
+
+        // Enforce Android's screenshot interval cooldown cleanly
+        val now = SystemClock.uptimeMillis()
+        val waitMs = (480L - (now - lastScreenshotMs)).coerceAtLeast(0L)
+        if (waitMs > 0L) {
+            kotlinx.coroutines.delay(waitMs)
+        }
+        lastScreenshotMs = SystemClock.uptimeMillis()
+
+        // Hide Floating Bondhu bubble & card briefly so it never photographs itself!
+        FloatingBondhuService.setTemporarilyHidden(true)
+        kotlinx.coroutines.delay(75L)
+
+        val dm = resources.displayMetrics
+        val screenW = dm.widthPixels
+        val screenH = dm.heightPixels
+        val elements = snap.elements
+        val pkg = snap.packageName
+
+        val badges = elements.mapNotNull { el ->
+            PrivacyBadgeBuilder.buildBadgeForElement(el, vaultEntries, cards)
+        }
+
+        return suspendCancellableCoroutine { cont ->
+            try {
+                takeScreenshot(
+                    Display.DEFAULT_DISPLAY,
+                    mainExecutor,
+                    object : TakeScreenshotCallback {
+                        override fun onSuccess(result: ScreenshotResult) {
+                            FloatingBondhuService.setTemporarilyHidden(false)
+                            val hb = result.hardwareBuffer
+                            var softCopy: Bitmap? = null
+                            try {
+                                val hw = Bitmap.wrapHardwareBuffer(hb, result.colorSpace)
+                                if (hw == null) {
+                                    if (cont.isActive) cont.resume(null)
+                                    return
+                                }
+                                softCopy = hw.copy(Bitmap.Config.ARGB_8888, false)
+                                hw.recycle()
+                                if (softCopy == null) {
+                                    if (cont.isActive) cont.resume(null)
+                                    return
+                                }
+                                val frame = PrivacyBadgeBuilder.annotateAndEncodeJpeg(
+                                    source = softCopy,
+                                    screenW = screenW,
+                                    screenH = screenH,
+                                    elements = elements,
+                                    badges = badges
+                                ).copy(packageName = pkg)
+                                if (cont.isActive) cont.resume(frame)
+                            } catch (_: Exception) {
+                                if (cont.isActive) cont.resume(null)
+                            } finally {
+                                softCopy?.recycle()
+                                hb.close()
+                            }
+                        }
+
+                        override fun onFailure(errorCode: Int) {
+                            FloatingBondhuService.setTemporarilyHidden(false)
+                            if (cont.isActive) cont.resume(null)
+                        }
+                    }
+                )
+            } catch (_: Exception) {
+                FloatingBondhuService.setTemporarilyHidden(false)
+                if (cont.isActive) cont.resume(null)
+            }
+        }
+    }
+
     private fun fillAndMaybeSubmit(node: AccessibilityNodeInfo, text: String, submit: Boolean): Boolean {
         node.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
         val args = Bundle().apply {
             putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
         }
-        val typed = node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+        var typed = node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+
+        // Stage 3 fallback: Clipboard ACTION_PASTE (fixes stubborn React Native / Flutter / Amazon / Flipkart inputs!)
+        if (!typed) {
+            try {
+                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                val prev = cm.primaryClip
+                cm.setPrimaryClip(ClipData.newPlainText("bondhu_input", text))
+                typed = node.performAction(AccessibilityNodeInfo.ACTION_PASTE)
+                if (prev != null) {
+                    mainHandler.postDelayed({
+                        try { cm.setPrimaryClip(prev) } catch (_: Exception) {}
+                    }, 350L)
+                }
+            } catch (_: Exception) {
+            }
+        }
         if (!typed) return false
+
         if (submit) {
             try {
                 Thread.sleep(250L)
             } catch (_: InterruptedException) {
             }
-            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 node.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
             }
         }

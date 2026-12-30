@@ -207,6 +207,179 @@ class FreeAiRouter(
         AiReplyResult(fallbackErrorMessage(), "ERROR", false)
     }
 
+    /**
+     * v2.0 Multimodal Vision Step Caller!
+     * Sends the compact Set-of-Mark + Privacy-Badged JPEG (~40 KB) to FREE Gemini Flash Vision
+     * rotating across ALL saved Gemini keys (`Key #1 -> #2 -> #3 -> ...`) and all 8 free models!
+     * Automatically logs the exact Key #N, model, and JPEG size into "What Went Online?".
+     */
+    suspend fun askVisionStep(
+        systemPrompt: String,
+        userStateText: String,
+        jpegBase64: String,
+        jpegBytes: Int
+    ): AiReplyResult = withContext(Dispatchers.IO) {
+        val sanitized = PrivacyGatekeeper.sanitizeForCloud(
+            rawText = userStateText,
+            vaultEntries = vaultStore.loadEntries(),
+            emergencyPhone = prefs.emergencyContactPhone
+        )
+        if (prefs.offlineOnlyMode) {
+            return@withContext AiReplyResult(
+                "ACTION:ASK_USER|Offline mode is ON — turn it off so I can see and use apps.",
+                "OFFLINE",
+                false
+            )
+        }
+        val providers = vaultStore.loadProviders()
+            .filter { it.enabled && it.allKeys().isNotEmpty() }
+            .sortedBy {
+                when (it.type) {
+                    AiProviderType.GEMINI -> 0      // Best generous free Vision tier!
+                    AiProviderType.OPENROUTER -> 1  // Backup OpenAI-compatible VL
+                    AiProviderType.GROQ -> 2        // Text-only fallback if no Gemini key
+                }
+            }
+        if (providers.isEmpty()) {
+            return@withContext AiReplyResult(noKeyMessage(), "NONE", false)
+        }
+
+        for (cfg in providers) {
+            if (cfg.type == AiProviderType.GROQ) {
+                // Skip Groq for images (text-only fallback below if nothing else worked)
+                continue
+            }
+            val keys = cfg.allKeys()
+            val models = (listOf(cfg.model.ifBlank { cfg.type.defaultModel }) + cfg.type.fallbackModels)
+                .map { it.trim() }.filter { it.isNotBlank() }.distinct()
+            for ((kIdx, activeKey) in keys.withIndex()) {
+                for (modelName in models) {
+                    val slotId = "${cfg.type.id}_vis_k${kIdx + 1}"
+                    if (isOnCooldown(slotId, modelName)) continue
+                    val (replyText, code) = if (cfg.type == AiProviderType.GEMINI) {
+                        callGeminiVision(activeKey, modelName, systemPrompt, sanitized.sanitizedText, jpegBase64)
+                    } else {
+                        callOpenRouterVision(activeKey, modelName, systemPrompt, sanitized.sanitizedText, jpegBase64)
+                    }
+                    if (replyText != null) {
+                        usageTracker.recordChatCall(cfg.type.id)
+                        logsStore.logNetworkAudit(
+                            provider = "${cfg.type.displayName} Vision (Key #${kIdx + 1})",
+                            model = modelName,
+                            sanitizedPayload = "[SoM JPEG ${jpegBytes / 1024} KB]\n${sanitized.sanitizedText.take(360)}",
+                            redactionCount = sanitized.redactionCount,
+                            status = "OK"
+                        )
+                        return@withContext AiReplyResult(
+                            replyText.trim(),
+                            "${cfg.type.displayName} Vision • Key #${kIdx + 1} • $modelName",
+                            true
+                        )
+                    } else if (code == 429) {
+                        markCooldown(slotId, modelName)
+                    }
+                }
+            }
+        }
+        // Final fallback: text-only Autopilot step via Groq/Gemini if Vision slots are exhausted
+        askAutopilotStep(systemPrompt, userStateText)
+    }
+
+    private fun callGeminiVision(
+        apiKey: String,
+        model: String,
+        systemPrompt: String,
+        userText: String,
+        jpegBase64: String
+    ): Pair<String?, Int> {
+        return try {
+            val url = URL("https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent?key=$apiKey")
+            val userParts = JSONArray()
+                .put(JSONObject().put("text", userText))
+                .put(
+                    JSONObject().put(
+                        "inline_data",
+                        JSONObject()
+                            .put("mime_type", "image/jpeg")
+                            .put("data", jpegBase64)
+                    )
+                )
+            val body = JSONObject().apply {
+                put(
+                    "system_instruction",
+                    JSONObject().put("parts", JSONArray().put(JSONObject().put("text", systemPrompt)))
+                )
+                put(
+                    "contents",
+                    JSONArray().put(JSONObject().put("role", "user").put("parts", userParts))
+                )
+                put(
+                    "generationConfig",
+                    JSONObject()
+                        .put("temperature", 0.2)
+                        .put("maxOutputTokens", 420)
+                )
+            }
+            val (response, code) = postJson(url, body.toString(), emptyMap())
+            if (response == null) return null to code
+            val json = JSONObject(response)
+            val text = json.optJSONArray("candidates")
+                ?.optJSONObject(0)
+                ?.optJSONObject("content")
+                ?.optJSONArray("parts")
+                ?.optJSONObject(0)
+                ?.optString("text", "")
+                ?.takeIf { it.isNotBlank() }
+            text to code
+        } catch (_: Exception) {
+            null to -1
+        }
+    }
+
+    private fun callOpenRouterVision(
+        apiKey: String,
+        model: String,
+        systemPrompt: String,
+        userText: String,
+        jpegBase64: String
+    ): Pair<String?, Int> {
+        return try {
+            val contentArr = JSONArray()
+                .put(JSONObject().put("type", "text").put("text", userText))
+                .put(
+                    JSONObject()
+                        .put("type", "image_url")
+                        .put("image_url", JSONObject().put("url", "data:image/jpeg;base64,$jpegBase64"))
+                )
+            val body = JSONObject().apply {
+                put("model", model)
+                put("temperature", 0.2)
+                put("max_tokens", 420)
+                put(
+                    "messages",
+                    JSONArray()
+                        .put(JSONObject().put("role", "system").put("content", systemPrompt))
+                        .put(JSONObject().put("role", "user").put("content", contentArr))
+                )
+            }
+            val headers = mapOf(
+                "Authorization" to "Bearer $apiKey",
+                "X-Title" to "Bondhu Elderly Assistant"
+            )
+            val (response, code) = postJson(URL("https://openrouter.ai/api/v1/chat/completions"), body.toString(), headers)
+            if (response == null) return null to code
+            val json = JSONObject(response)
+            val text = json.optJSONArray("choices")
+                ?.optJSONObject(0)
+                ?.optJSONObject("message")
+                ?.optString("content", "")
+                ?.takeIf { it.isNotBlank() }
+            text to code
+        } catch (_: Exception) {
+            null to -1
+        }
+    }
+
     suspend fun testSingleKey(
         type: AiProviderType,
         model: String,

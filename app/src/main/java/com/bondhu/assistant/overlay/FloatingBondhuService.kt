@@ -75,6 +75,7 @@ class FloatingBondhuService : Service() {
         }
 
         isServiceRunning = true
+        activeInstance = this
         startForegroundSafely()
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
         addBubble()
@@ -452,6 +453,7 @@ class FloatingBondhuService : Service() {
 
     override fun onDestroy() {
         isServiceRunning = false
+        if (activeInstance === this) activeInstance = null
         scope.cancel()
         hideDismissZone()
         removeCard()
@@ -471,6 +473,24 @@ class FloatingBondhuService : Service() {
         @Volatile
         var isServiceRunning: Boolean = false
             private set
+
+        @Volatile
+        private var activeInstance: FloatingBondhuService? = null
+
+        /** Temporarily hides bubble + card right before `takeScreenshot()` so Bondhu never photographs itself! */
+        fun setTemporarilyHidden(hidden: Boolean) {
+            val inst = activeInstance ?: return
+            val vis = if (hidden) View.INVISIBLE else View.VISIBLE
+            try {
+                if (inst::bubbleView.isInitialized) {
+                    inst.bubbleView.post {
+                        inst.bubbleView.visibility = vis
+                        inst.cardView?.visibility = vis
+                    }
+                }
+            } catch (_: Exception) {
+            }
+        }
 
         fun start(context: Context) {
             val intent = Intent(context, FloatingBondhuService::class.java)

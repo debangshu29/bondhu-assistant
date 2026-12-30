@@ -132,6 +132,17 @@
                 android:resource="@xml/accessibility_service_config" />
         </service>
 
+        <!-- Emulator / Debug-only typed command & SoM screenshot tester (guarded by BuildConfig.DEBUG) -->
+        <receiver
+            android:name=".debug.DebugCommandReceiver"
+            android:enabled="true"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.bondhu.assistant.DEBUG_CMD" />
+                <action android:name="com.bondhu.assistant.DEBUG_VISION_TEST" />
+            </intent-filter>
+        </receiver>
+
     </application>
 
 </manifest>

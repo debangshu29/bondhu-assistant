@@ -1,0 +1,143 @@
+package com.bondhu.assistant.vision
+
+/**
+ * Pure structured output from Bondhu's `v2.0` Vision Agent (Planner + Actor + Reflector in 1 crisp call!).
+ */
+data class VisionDecision(
+    val reflection: String,
+    val checklist: String,
+    val action: VisionAction
+)
+
+sealed class VisionAction {
+    data class OpenApp(val appName: String) : VisionAction()
+    data class TapMark(val mark: Int, val reason: String) : VisionAction()
+    data class TapXY(val normX: Int, val normY: Int, val reason: String) : VisionAction()
+    data class TypeMark(val mark: Int, val text: String, val submit: Boolean = true) : VisionAction()
+    data class Scroll(val direction: String) : VisionAction()
+    data object Back : VisionAction()
+    data object Home : VisionAction()
+    data class AskUser(val question: String) : VisionAction()
+    data class Done(val summary: String) : VisionAction()
+    data class RefuseBoundary(val reason: String) : VisionAction()
+}
+
+/**
+ * Pure parser & system prompt builder for Bondhu `v2.0-vision-agent`
+ * (modeled directly on Open-AutoGLM-Android + Mobile-Agent-v2 + Set-of-Mark!).
+ */
+object VisionAgentProtocol {
+
+    private val BANK_UPI_WORDS = listOf(
+        "phonepe", "google pay", "gpay", "paytm", "bhim", "supermoney", "super money",
+        "yono", "sbi bank", "hdfc bank", "icici", "axis mobile", "kotak", "union ease",
+        "union bank", "jupiter bank", "cred pay", "mobikwik", "freecharge", "bank app",
+        "my bank", "upi app"
+    )
+
+    /** Hard boundary rule agreed with the user: Banking & UPI apps are ALWAYS declined! */
+    fun isBankOrUpiRequest(text: String): Boolean {
+        val low = text.trim().lowercase()
+        val wantsOpenOrUse = listOf("open", "launch", "go to", "use", "pay via", "pay using", "send money", "खোল", "খোলো", "চালাও")
+            .any { low.contains(it) }
+        return wantsOpenOrUse && BANK_UPI_WORDS.any { low.contains(it) }
+    }
+
+    fun isRiskyLabel(label: String): Boolean {
+        val low = label.lowercase()
+        return listOf(
+            "place order", "place your order", "pay now", "pay ₹", "confirm booking",
+            "book bike", "book auto", "book cab", "book ride", "confirm ride",
+            "buy now", "complete payment", "delete", "remove", "uninstall",
+            "send money", "confirm & pay", "submit"
+        ).any { low.contains(it) }
+    }
+
+    fun buildVisionSystemPrompt(): String = """
+        You are Bondhu v2.0 — a careful, patient human helper LIVING INSIDE an Android phone for elderly parents in Bengal, India.
+        You receive a REAL screenshot with orange numbered Set-of-Mark boxes [1], [2], [3]... drawn on clickable items,
+        plus colored PRIVACY BADGES over private fields:
+          • GREEN `[PHONE_1 ✓ 10 digits]` / `[AADHAAR_1 ✓ 12 digits]` / `[CARD_1 ✓ •••• 1234]` = ALREADY VERIFIED & MATCHED LOCALLY! Do NOT re-type them!
+          • RED `[... ✗ EMPTY]` / `[... ✗ CHECK]` = EMPTY or WRONG! Fix or ask the user!
+
+        THINK IN 3 SHORT LINES (exact format, NO markdown, NO extra text!):
+        REFLECT: <1 short sentence comparing BEFORE vs AFTER: did last step work? what app/tab/popup/items are ACTUALLY on screen?>
+        PLAN: <short checklist using [✓] done and [ ] todo>
+        ACTION: <EXACTLY ONE command from below:>
+        - OPEN_APP|<app name>                     (switch to or launch any non-banking app)
+        - TAP_MARK|<#number>|<short reason>       (preferred! tap numbered orange box [#])
+        - TAP_XY|<0..1000 x>|<0..1000 y>|<reason> (ONLY if target icon/popup × has NO orange box!)
+        - TYPE_SEARCH|<#number>|<query>           (taps fake search bars automatically, waits, types & submits Search!)
+        - TYPE|<#number>|<text>                   (type without submitting — e.g. Rapido/Uber drop location autocomplete!)
+        - SCROLL|down   (or up, left, right)
+        - BACK
+        - HOME
+        - ASK_USER|<short warm Bengali/English question>  (mic auto-opens!)
+        - DONE|<short warm Bengali/English summary>
+        - REFUSE|<reason>                         (ONLY for banking / UPI / password-manager apps!)
+
+        STRICT HUMAN-LEVEL RULES:
+        1. BANKING/UPI BOUNDARY: NEVER open or operate banking, UPI, or password-manager apps -> ACTION:REFUSE|Banking and UPI apps are outside my safety boundary.
+        2. POPUPS/MODALS FIRST: If an ad, "Allow notifications", "Update app", "Location", or login skip ("Skip", "Not now", "×") blocks the screen, close/skip it FIRST!
+        3. EXACT-MATCH CHECK: NEVER tap a wrong product/model/city! ("iPhone 18 Pro" ≠ "iPhone 16"!) Scroll to verify; if missing, honestly call ACTION:ASK_USER saying what IS shown and offer to check another app!
+        4. SEARCH FALLBACK: If a search box fails or is missing, use visible CATEGORY icons (Biryani, Food, Mobiles, Electronics, Recharge) or SCROLL down!
+        5. WRONG APP / TAB RECOVERY: Check the actual screenshot! If Rapido shows Food/Parcel instead of Ride/Bike, tap the Ride/Bike tab! If inside wrong app, call OPEN_APP|<requested app>!
+        6. CHEAPEST / RATING: Use visible Sort/Filter (Price Low to High, 4.0+) first, OR visually compare real ₹ prices and star ratings across visible cards before tapping!
+        7. CHECKOUT & BILLS: On "Proceed to buy" / "Order Summary" / "Continue", KEEP tapping Continue until the Payment screen — then read exact ₹ total + ALL visible payment options (Wallet / Card / Cash + extra COD fee!) via ACTION:ASK_USER! For mobile recharge/bills, verify the displayed phone number / Consumer ID first!
+        8. SAFETY: NEVER tap final Place Order, Pay Now, Confirm Ride, Book Bike/Auto/Cab, Submit, or Delete without calling ACTION:ASK_USER with the exact ₹ total first!
+    """.trimIndent()
+
+    fun parseDecision(rawOutput: String): VisionDecision {
+        val lines = rawOutput.lines().map { it.trim() }.filter { it.isNotBlank() }
+        val reflect = lines.firstOrNull { it.startsWith("REFLECT:", ignoreCase = true) }
+            ?.substringAfter(":")?.trim().orEmpty()
+        val plan = lines.firstOrNull { it.startsWith("PLAN:", ignoreCase = true) }
+            ?.substringAfter(":")?.trim().orEmpty()
+        val actionLine = lines.firstOrNull { it.startsWith("ACTION:", ignoreCase = true) }
+            ?.substringAfter(":")?.trim()
+            ?: lines.lastOrNull().orEmpty()
+
+        val parts = actionLine.split("|")
+        val cmd = parts.getOrNull(0)?.trim()?.uppercase().orEmpty()
+        val action = when (cmd) {
+            "OPEN_APP" -> {
+                val app = parts.drop(1).joinToString("|").trim()
+                if (app.isNotBlank()) VisionAction.OpenApp(app) else VisionAction.AskUser("কোন অ্যাপটি খুলব?")
+            }
+            "TAP_MARK" -> {
+                val mark = parts.getOrNull(1)?.filter { it.isDigit() }?.toIntOrNull()
+                val reason = parts.drop(2).joinToString("|").trim().ifBlank { "button" }
+                if (mark != null && mark > 0) VisionAction.TapMark(mark, reason) else VisionAction.AskUser("কোন বাটনে ট্যাপ করব?")
+            }
+            "TAP_XY" -> {
+                val x = parts.getOrNull(1)?.filter { it.isDigit() }?.toIntOrNull()
+                val y = parts.getOrNull(2)?.filter { it.isDigit() }?.toIntOrNull()
+                val reason = parts.drop(3).joinToString("|").trim().ifBlank { "icon" }
+                if (x != null && y != null) VisionAction.TapXY(x.coerceIn(0, 1000), y.coerceIn(0, 1000), reason)
+                else VisionAction.AskUser("বোঝা যায়নি — আবার বলবেন?")
+            }
+            "TYPE_SEARCH" -> {
+                val mark = parts.getOrNull(1)?.filter { it.isDigit() }?.toIntOrNull() ?: 0
+                val text = parts.drop(2).joinToString("|").trim()
+                if (text.isNotBlank()) VisionAction.TypeMark(mark, text, submit = true)
+                else VisionAction.AskUser("কী লিখে সার্চ করব?")
+            }
+            "TYPE" -> {
+                val mark = parts.getOrNull(1)?.filter { it.isDigit() }?.toIntOrNull() ?: 0
+                val text = parts.drop(2).joinToString("|").trim()
+                if (text.isNotBlank()) VisionAction.TypeMark(mark, text, submit = false)
+                else VisionAction.AskUser("কী লিখব?")
+            }
+            "SCROLL" -> VisionAction.Scroll(parts.getOrNull(1)?.trim()?.lowercase().orEmpty().ifBlank { "down" })
+            "BACK" -> VisionAction.Back
+            "HOME" -> VisionAction.Home
+            "ASK_USER" -> VisionAction.AskUser(parts.drop(1).joinToString("|").trim().ifBlank { "এরপর কী করব?" })
+            "DONE" -> VisionAction.Done(parts.drop(1).joinToString("|").trim().ifBlank { "কাজটি হয়ে গেছে!" })
+            "REFUSE" -> VisionAction.RefuseBoundary(
+                parts.drop(1).joinToString("|").trim().ifBlank { "Banking and UPI apps are outside my safety boundary." }
+            )
+            else -> VisionAction.AskUser(actionLine.ifBlank { "পরের ধাপে কী করব বলুন?" })
+        }
+        return VisionDecision(reflection = reflect, checklist = plan, action = action)
+    }
+}

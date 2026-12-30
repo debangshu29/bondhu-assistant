@@ -22,6 +22,10 @@ import com.bondhu.assistant.privacy.OfficialSourceWhitelist
 import com.bondhu.assistant.privacy.PrivacyGatekeeper
 import com.bondhu.assistant.privacy.ScamLevel
 import com.bondhu.assistant.privacy.ScamShield
+import com.bondhu.assistant.accessibility.ScreenElement
+import com.bondhu.assistant.vision.PrivacyBadgeBuilder
+import com.bondhu.assistant.vision.VisionAction
+import com.bondhu.assistant.vision.VisionAgentProtocol
 import com.bondhu.assistant.voice.WavUtils
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -437,5 +441,131 @@ class OfflineIntentAndPhoneticTest {
             model = "gemini-3.8-flash"
         )
         assertEquals(listOf("key_one", "key_two", "key_three", "key_four"), cfg.allKeys())
+    }
+
+    @Test
+    fun v20VisionProtocolBoundaryAndDecisionParser() {
+        // Hard banking & UPI boundary
+        assertTrue(VisionAgentProtocol.isBankOrUpiRequest("open Google Pay"))
+        assertTrue(VisionAgentProtocol.isBankOrUpiRequest("launch PhonePe"))
+        assertTrue(VisionAgentProtocol.isBankOrUpiRequest("open YONO"))
+        assertTrue(VisionAgentProtocol.isBankOrUpiRequest("open SuperMoney"))
+        assertTrue(VisionAgentProtocol.isBankOrUpiRequest("pay via Paytm"))
+        assertTrue(VisionAgentProtocol.isBankOrUpiRequest("GPay খোলো"))
+        assertTrue(!VisionAgentProtocol.isBankOrUpiRequest("open Amazon and search laptop"))
+        assertTrue(!VisionAgentProtocol.isBankOrUpiRequest("open Zomato and find biryani"))
+        assertTrue(!VisionAgentProtocol.isBankOrUpiRequest("open Rapido and book a ride"))
+
+        // Risky button detection
+        assertTrue(VisionAgentProtocol.isRiskyLabel("Place your order"))
+        assertTrue(VisionAgentProtocol.isRiskyLabel("Pay ₹459"))
+        assertTrue(VisionAgentProtocol.isRiskyLabel("Confirm Ride"))
+        assertTrue(!VisionAgentProtocol.isRiskyLabel("Proceed to Buy"))
+        assertTrue(!VisionAgentProtocol.isRiskyLabel("Continue"))
+
+        // REFLECT + PLAN + ACTION parsing across all action types
+        val dOpen = VisionAgentProtocol.parseDecision(
+            """
+            REFLECT: On home screen, need to open Zomato.
+            PLAN: [ ] Open Zomato [ ] Search biryani
+            ACTION:OPEN_APP|Zomato
+            """.trimIndent()
+        )
+        assertTrue(dOpen.reflection.contains("home screen"))
+        assertTrue(dOpen.checklist.contains("Zomato"))
+        assertEquals(VisionAction.OpenApp("Zomato"), dOpen.action)
+
+        val dTap = VisionAgentProtocol.parseDecision("ACTION:TAP_MARK|12|Search icon")
+        assertEquals(VisionAction.TapMark(12, "Search icon"), dTap.action)
+
+        val dXY = VisionAgentProtocol.parseDecision("ACTION:TAP_XY|910|140|Close ad")
+        assertEquals(VisionAction.TapXY(910, 140, "Close ad"), dXY.action)
+
+        val dSearch = VisionAgentProtocol.parseDecision("ACTION:TYPE_SEARCH|4|iPhone 18 Pro")
+        assertEquals(VisionAction.TypeMark(4, "iPhone 18 Pro", submit = true), dSearch.action)
+
+        val dType = VisionAgentProtocol.parseDecision("ACTION:TYPE|7|Tittagarh police station")
+        assertEquals(VisionAction.TypeMark(7, "Tittagarh police station", submit = false), dType.action)
+
+        assertEquals(VisionAction.Scroll("down"), VisionAgentProtocol.parseDecision("ACTION:SCROLL|down").action)
+        assertEquals(VisionAction.Back, VisionAgentProtocol.parseDecision("ACTION:BACK").action)
+        assertEquals(VisionAction.Home, VisionAgentProtocol.parseDecision("ACTION:HOME").action)
+
+        val dAsk = VisionAgentProtocol.parseDecision("ACTION:ASK_USER|Bike ₹45 or Auto ₹78?")
+        assertEquals(VisionAction.AskUser("Bike ₹45 or Auto ₹78?"), dAsk.action)
+
+        val dDone = VisionAgentProtocol.parseDecision("ACTION:DONE|Added item to cart!")
+        assertEquals(VisionAction.Done("Added item to cart!"), dDone.action)
+
+        val dRefuse = VisionAgentProtocol.parseDecision("ACTION:REFUSE|UPI app blocked")
+        assertEquals(VisionAction.RefuseBoundary("UPI app blocked"), dRefuse.action)
+
+        // Smart out-of-range XY clamping
+        val dClamp = VisionAgentProtocol.parseDecision("ACTION:TAP_XY|1500|0|Edge")
+        assertEquals(VisionAction.TapXY(1000, 0, "Edge"), dClamp.action)
+    }
+
+    @Test
+    fun v20PrivacyBadgesMatchOrFlagSensitiveFields() {
+        assertTrue(PrivacyBadgeBuilder.isSensitiveField("Mobile number"))
+        assertTrue(PrivacyBadgeBuilder.isSensitiveField("Aadhaar Number"))
+        assertTrue(PrivacyBadgeBuilder.isSensitiveField("PAN card"))
+        assertTrue(PrivacyBadgeBuilder.isSensitiveField("Card Number"))
+        assertTrue(PrivacyBadgeBuilder.isSensitiveField("CVV"))
+        assertTrue(PrivacyBadgeBuilder.isSensitiveField("Password"))
+        assertTrue(PrivacyBadgeBuilder.isSensitiveField("Enter OTP"))
+        assertTrue(!PrivacyBadgeBuilder.isSensitiveField("Search Amazon.in"))
+        assertTrue(!PrivacyBadgeBuilder.isSensitiveField("Patient Name"))
+        assertTrue(!PrivacyBadgeBuilder.isSensitiveField("Delivery Address"))
+
+        val vault = listOf(
+            VaultEntry("1", "PHONE_1", "Primary Phone", "PHONE", "9876543210"),
+            VaultEntry("2", "AADHAAR_1", "Aadhaar", "ID", "123456789012")
+        )
+        val cards = listOf(
+            VaultCard("c1", "Home HDFC", "HDFC", "DEBIT", "Ramesh", "4242424242421234", "08/29", "456")
+        )
+        val emptyRect = android.graphics.Rect(0, 0, 0, 0)
+
+        // Matched phone -> GREEN badge with ZERO raw digits leaked!
+        val phoneOk = PrivacyBadgeBuilder.buildBadgeForElement(
+            ScreenElement(1, "input", "Mobile number 9876543210", emptyRect, isEditable = true, isScrollable = false, nodeRef = null),
+            vault, cards
+        )
+        assertTrue(phoneOk != null && phoneOk.isMatch)
+        assertTrue(phoneOk!!.badgeText.contains("PHONE_1") && phoneOk.badgeText.contains("✓"))
+        assertTrue(!phoneOk.badgeText.contains("9876543210"))
+
+        // Empty Aadhaar -> RED badge!
+        val aadhaarEmpty = PrivacyBadgeBuilder.buildBadgeForElement(
+            ScreenElement(2, "input", "Aadhaar Number", emptyRect, isEditable = true, isScrollable = false, nodeRef = null),
+            vault, cards
+        )
+        assertTrue(aadhaarEmpty != null && !aadhaarEmpty.isMatch)
+        assertTrue(aadhaarEmpty!!.badgeText.contains("EMPTY"))
+
+        // Wrong digits in phone -> RED CHECK badge!
+        val phoneBad = PrivacyBadgeBuilder.buildBadgeForElement(
+            ScreenElement(3, "input", "Phone 11111", emptyRect, isEditable = true, isScrollable = false, nodeRef = null),
+            vault, cards
+        )
+        assertTrue(phoneBad != null && !phoneBad.isMatch)
+        assertTrue(phoneBad!!.badgeText.contains("CHECK"))
+
+        // Matched card -> GREEN masked last-4 only!
+        val cardOk = PrivacyBadgeBuilder.buildBadgeForElement(
+            ScreenElement(4, "input", "Card Number 4242424242421234", emptyRect, isEditable = true, isScrollable = false, nodeRef = null),
+            vault, cards
+        )
+        assertTrue(cardOk != null && cardOk.isMatch)
+        assertTrue(cardOk!!.badgeText.contains("•••• 1234"))
+        assertTrue(!cardOk.badgeText.contains("4242"))
+
+        // Non-sensitive input -> null (no badge needed)
+        val searchBox = PrivacyBadgeBuilder.buildBadgeForElement(
+            ScreenElement(5, "input", "Search biryani", emptyRect, isEditable = true, isScrollable = false, nodeRef = null),
+            vault, cards
+        )
+        assertEquals(null, searchBox)
     }
 }
