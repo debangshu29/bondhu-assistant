@@ -1,0 +1,63 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">বন্ধু</string>
+    <string name="floating_notif_title">বন্ধু সাহায্য করতে পাশে আছে</string>
+    <string name="floating_notif_text">কথা বলতে যেকোনো সময় বন্ধু আইকনে ট্যাপ করুন।</string>
+    <string name="channel_assistant">বন্ধু অ্যাসিস্ট্যান্ট</string>
+    <string name="channel_reminders">ওষুধ ও প্রতিদিনের রিমাইন্ডার</string>
+    <string name="accessibility_service_desc">শুধুমাত্র আপনি Yes বলার পর Send বা WhatsApp কল করতে ব্যবহৃত হয়। ব্যাংক, UPI ও পাসওয়ার্ড অ্যাপে সম্পূর্ণ বন্ধ থাকে।</string>
+    <string name="notification_listener_label">বন্ধু মেসেজ রিডার (অফলাইন)</string>
+
+    <!-- Common -->
+    <string name="cd_back">পিছনে যান</string>
+    <string name="action_yes">হ্যাঁ</string>
+    <string name="action_no">না</string>
+    <string name="action_cancel">বাতিল</string>
+    <string name="action_save">সেভ করুন</string>
+    <string name="action_dismiss">বন্ধ করুন</string>
+    <string name="action_clear">মুছে ফেলুন</string>
+    <string name="action_copy_all">সব কপি করুন</string>
+    <string name="action_share">শেয়ার করুন</string>
+    <string name="action_refresh">রিফ্রেশ</string>
+
+    <!-- Home screen -->
+    <string name="home_brand_title">বন্ধু • Bondhu</string>
+    <string name="home_tap_to_talk">কথা বলতে বন্ধুতে ট্যাপ করুন</string>
+    <string name="home_listening">শুনছি… ধীরে ধীরে বলুন</string>
+    <string name="home_thinking">ভাবছি…</string>
+    <string name="home_speaking">বন্ধু বলছে</string>
+    <string name="home_working">ফোনে কাজ করছি…</string>
+    <string name="home_talk_cta">কথা বলুন • Talk</string>
+    <string name="home_interrupt_cta">থামাতে ট্যাপ করুন</string>
+    <string name="home_stop_cta">থামুন / শেষ</string>
+    <string name="home_reminders">রিমাইন্ডার</string>
+    <string name="home_add_medicine">ওষুধ যোগ</string>
+    <string name="home_help_call">সাহায্য / কল</string>
+    <string name="home_family">পরিবার</string>
+    <string name="home_messages">মেসেজ</string>
+    <string name="home_learn">শিখুন</string>
+    <string name="home_learn_subtitle">ধাপে ধাপে</string>
+    <string name="home_floating_title">ভাসমান বন্ধু</string>
+    <string name="home_floating_subtitle">সব অ্যাপে বন্ধু আইকন দেখান</string>
+
+    <!-- Family Setup -->
+    <string name="family_setup_title">ফ্যামিলি সেটআপ</string>
+    <string name="tab_general">সাধারণ</string>
+    <string name="tab_bills">বিল</string>
+    <string name="tab_free_ai">ফ্রি AI</string>
+    <string name="tab_vault">ভল্ট</string>
+    <string name="tab_history">হিস্ট্রি</string>
+    <string name="tab_online_log">অনলাইন লগ</string>
+    <string name="pin_create_title">ফ্যামিলি PIN তৈরি করুন</string>
+    <string name="pin_enter_title">ফ্যামিলি PIN দিন</string>
+    <string name="pin_create_desc">সেটিংস, ফ্রি AI key এবং ব্যক্তিগত ভল্ট নিরাপদ রাখে। পরে Fingerprint / Face-ও ব্যবহার করতে পারবেন।</string>
+    <string name="pin_enter_desc">Fingerprint / Face বা আপনার ফ্যামিলি PIN দিয়ে খুলুন।</string>
+    <string name="pin_biometric_btn">Fingerprint / Face দিয়ে খুলুন</string>
+    <string name="pin_label">৪–৮ সংখ্যার PIN</string>
+    <string name="pin_save_open">PIN সেভ করে খুলুন</string>
+    <string name="pin_unlock_btn">PIN দিয়ে খুলুন</string>
+    <string name="pin_back_to_bondhu">বন্ধুতে ফিরে যান</string>
+    <string name="pin_err_short">কমপক্ষে ৪ সংখ্যার PIN দিন।</string>
+    <string name="pin_err_wrong">ভুল PIN। আবার চেষ্টা করুন।</string>
+    <string name="vault_warning_title">ভল্ট সতর্কবার্তা</string>
+</resources>

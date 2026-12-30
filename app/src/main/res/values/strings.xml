@@ -7,4 +7,57 @@
     <string name="channel_reminders">Medicine &amp; Daily Reminders</string>
     <string name="accessibility_service_desc">Optional helper used ONLY after you confirm Yes to press Send or start a WhatsApp voice/video call. Hard-blocked on all banking, UPI, and password apps.</string>
     <string name="notification_listener_label">Bondhu Message Reader (Offline)</string>
+
+    <!-- Common -->
+    <string name="cd_back">Back</string>
+    <string name="action_yes">Yes</string>
+    <string name="action_no">No</string>
+    <string name="action_cancel">Cancel</string>
+    <string name="action_save">Save</string>
+    <string name="action_dismiss">Dismiss</string>
+    <string name="action_clear">Clear</string>
+    <string name="action_copy_all">Copy All</string>
+    <string name="action_share">Share</string>
+    <string name="action_refresh">Refresh</string>
+
+    <!-- Home screen -->
+    <string name="home_brand_title">বন্ধু • Bondhu</string>
+    <string name="home_tap_to_talk">Tap Bondhu to talk</string>
+    <string name="home_listening">Listening… speak calmly</string>
+    <string name="home_thinking">Thinking…</string>
+    <string name="home_speaking">Bondhu is speaking</string>
+    <string name="home_working">Working on your phone…</string>
+    <string name="home_talk_cta">Talk • কথা বলুন</string>
+    <string name="home_interrupt_cta">Tap to Interrupt</string>
+    <string name="home_stop_cta">Stop / Done</string>
+    <string name="home_reminders">Reminders</string>
+    <string name="home_add_medicine">Add medicine</string>
+    <string name="home_help_call">Help / Call</string>
+    <string name="home_family">Family</string>
+    <string name="home_messages">Messages</string>
+    <string name="home_learn">Learn</string>
+    <string name="home_learn_subtitle">Step by step</string>
+    <string name="home_floating_title">Floating Bondhu</string>
+    <string name="home_floating_subtitle">Show cute character on all apps</string>
+
+    <!-- Family Setup -->
+    <string name="family_setup_title">Family Setup</string>
+    <string name="tab_general">General</string>
+    <string name="tab_bills">Bills</string>
+    <string name="tab_free_ai">Free AI</string>
+    <string name="tab_vault">Vault</string>
+    <string name="tab_history">History</string>
+    <string name="tab_online_log">Online Log</string>
+    <string name="pin_create_title">Create Family PIN</string>
+    <string name="pin_enter_title">Enter Family PIN</string>
+    <string name="pin_create_desc">Keeps settings, free AI keys, and the private Vault safe. After setup, you can also use Fingerprint / Face.</string>
+    <string name="pin_enter_desc">Unlock with your Fingerprint / Face or your Family PIN.</string>
+    <string name="pin_biometric_btn">Unlock with Fingerprint / Face</string>
+    <string name="pin_label">4–8 digit PIN</string>
+    <string name="pin_save_open">Save PIN &amp; Open</string>
+    <string name="pin_unlock_btn">Unlock with PIN</string>
+    <string name="pin_back_to_bondhu">Back to Bondhu</string>
+    <string name="pin_err_short">Please enter at least 4 digits.</string>
+    <string name="pin_err_wrong">Wrong PIN. Try again.</string>
+    <string name="vault_warning_title">Vault Recovery Warning</string>
 </resources>

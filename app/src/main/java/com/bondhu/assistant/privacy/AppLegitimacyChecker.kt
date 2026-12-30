@@ -5,10 +5,11 @@ import android.content.pm.ApplicationInfo
 import android.os.Build
 
 enum class AppTrustLevel {
-    TRUSTED_STORE,   // Installed from Google Play / OEM store / pre-installed system app
-    KNOWN_OFFICIAL,  // Also recognized from verified official list
-    UNKNOWN_SOURCE,  // Sideloaded APK / unknown browser download — WARN strongly!
-    HARD_BLOCKED     // Password managers / DigiLocker — never read or auto-fill
+    KNOWN_OFFICIAL,         // Verified official package ID from OfficialSourceWhitelist
+    TRUSTED_STORE,          // Pre-installed OEM/Android system app
+    PLAY_STORE_UNVERIFIED,  // From Play Store / OEM store, NOT yet in verified list (soft payment warning!)
+    UNKNOWN_SOURCE,         // Sideloaded APK or suspected brand-clone/phishing app (strong warning!)
+    HARD_BLOCKED            // Password managers / DigiLocker — never read or auto-fill
 }
 
 data class AppTrustReport(
@@ -18,8 +19,13 @@ data class AppTrustReport(
     val installerSource: String,
     val reason: String
 ) {
+    /** True ONLY for verified official packages or pre-installed system apps (not arbitrary Play Store clones!). */
     val isTrusted: Boolean
         get() = level == AppTrustLevel.TRUSTED_STORE || level == AppTrustLevel.KNOWN_OFFICIAL
+
+    /** True for any legitimate non-blocked store app suitable for normal browsing & ordering. */
+    val isSafeToBrowse: Boolean
+        get() = level != AppTrustLevel.HARD_BLOCKED && level != AppTrustLevel.UNKNOWN_SOURCE
 }
 
 /**
@@ -27,8 +33,10 @@ data class AppTrustReport(
  * GoMechanic, Cars24, Yatri Sathi, inDrive, Meesho, Ixigo, Yatra, Cleartrip, BookMyShow,
  * Urban Company, and ANY future app installed on the phone!).
  *
- * Uses real Android PackageManager install-source & system-app metadata (never locks the
- * user to a fixed list of apps!).
+ * v4.0 Hardening:
+ * - No longer blindly treats EVERY Play Store app as equal to a verified official app.
+ * - Flags possible brand-clone / phishing impersonators (e.g., "Zomato Offers", "SBI KYC Update")
+ *   whose package name does not match OfficialSourceWhitelist!
  */
 object AppLegitimacyChecker {
 
@@ -45,6 +53,41 @@ object AppLegitimacyChecker {
         "com.huawei.appmarket"
     )
 
+    private val BRAND_CLONE_KEYWORDS = listOf(
+        "amazon", "flipkart", "zomato", "swiggy", "blinkit", "zepto", "jiomart",
+        "myjio", "airtel", "indane", "indianoil", "bharatgas", "hpgas", "wbsedcl",
+        "cesc", "irctc", "lic digital", "uber", "rapido", "ola cabs",
+        "sbi ", "yono", "hdfc", "icici", "axis bank", "union bank", "kyc update",
+        "income tax", "aadhaar", "pan card", "free cash", "loan approve"
+    )
+
+    private val SYSTEM_DIALOG_PACKAGES = setOf(
+        "com.android.permissioncontroller",
+        "com.google.android.permissioncontroller",
+        "com.android.systemui",
+        "com.android.credentialmanager",
+        "com.google.android.gms",
+        "android"
+    )
+
+    fun isSystemDialogPackage(packageName: String?): Boolean {
+        if (packageName.isNullOrBlank()) return false
+        return packageName in SYSTEM_DIALOG_PACKAGES ||
+            packageName.contains("permissioncontroller", ignoreCase = true) ||
+            packageName.contains("biometric", ignoreCase = true)
+    }
+
+    fun isLikelyBrandClone(packageName: String, appLabel: String): Boolean {
+        if (OfficialSourceWhitelist.TRUSTED_PAYMENT_PACKAGES.containsKey(packageName)) return false
+        val lowLabel = appLabel.trim().lowercase()
+        val lowPkg = packageName.trim().lowercase()
+        // Allow legitimate companion apps from official Google/Microsoft/OEM prefixes
+        if (lowPkg.startsWith("com.google.") || lowPkg.startsWith("com.android.") || lowPkg.startsWith("com.samsung.")) {
+            return false
+        }
+        return BRAND_CLONE_KEYWORDS.any { lowLabel.contains(it) }
+    }
+
     fun evaluate(context: Context, packageName: String): AppTrustReport {
         if (packageName.isBlank()) {
             return AppTrustReport("", "Unknown app", AppTrustLevel.UNKNOWN_SOURCE, "", "No active app detected")
@@ -57,17 +100,10 @@ object AppLegitimacyChecker {
             packageName
         }
 
-        // Password managers & DigiLocker stay hard-blocked
-        if (packageName in setOf(
-                "com.digilocker.android",
-                "com.lastpass.lpandroid",
-                "com.x8bit.bitwarden",
-                "com.onepassword.android"
-            )
-        ) {
+        if (PrivacyGatekeeper.isBlockedPackage(packageName)) {
             return AppTrustReport(
                 packageName, appLabel, AppTrustLevel.HARD_BLOCKED, "protected",
-                "Protected ID/password manager — Bondhu never reads or fills here."
+                "Protected banking/UPI/ID/password app — Bondhu never reads or fills here."
             )
         }
 
@@ -97,7 +133,7 @@ object AppLegitimacyChecker {
         )
     }
 
-    /** Pure helper so unit tests can verify every install-source scenario! */
+    /** Pure helper so unit tests can verify every install-source & clone scenario! */
     fun evaluateSignals(
         packageName: String,
         appLabel: String,
@@ -110,17 +146,23 @@ object AppLegitimacyChecker {
                 "$appLabel is a verified official app."
             )
         }
-        if (installerPackage in TRUSTED_INSTALLERS) {
-            val storeName = if (installerPackage == "com.android.vending") "Google Play Store" else "official phone app store"
+        if (isLikelyBrandClone(packageName, appLabel)) {
             return AppTrustReport(
-                packageName, appLabel, AppTrustLevel.TRUSTED_STORE, installerPackage,
-                "$appLabel was installed from $storeName."
+                packageName, appLabel, AppTrustLevel.UNKNOWN_SOURCE, installerPackage.ifBlank { "clone_check" },
+                "$appLabel looks like an unofficial copy or look-alike of a well-known brand/bank (package: $packageName)."
             )
         }
         if (isSystemApp) {
             return AppTrustReport(
                 packageName, appLabel, AppTrustLevel.TRUSTED_STORE, "system",
                 "$appLabel is a pre-installed system app."
+            )
+        }
+        if (installerPackage in TRUSTED_INSTALLERS) {
+            val storeName = if (installerPackage == "com.android.vending") "Google Play Store" else "official phone app store"
+            return AppTrustReport(
+                packageName, appLabel, AppTrustLevel.PLAY_STORE_UNVERIFIED, installerPackage,
+                "$appLabel was installed from $storeName, but is not on Bondhu's verified official list — double-check before entering card details."
             )
         }
         return AppTrustReport(

@@ -8,12 +8,12 @@ param(
 
 $ErrorActionPreference = "Stop"
 $ProjectRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
-$ApkPath = Join-Path $ProjectRoot "app\build\outputs\apk\debug\app-debug.apk"
+$ApkPath = Join-Path $ProjectRoot "app\build\outputs\apk\release\app-release.apk"
 $GradleFile = Join-Path $ProjectRoot "app\build.gradle.kts"
 $WorkDir = Join-Path $ProjectRoot ".publish_tmp"
 
 if (-not (Test-Path $ApkPath)) {
-    throw "APK not found at $ApkPath"
+    throw "Signed release APK not found at $ApkPath. Run assembleRelease first (never publish debug APK!)."
 }
 
 $gradleText = Get-Content $GradleFile -Raw

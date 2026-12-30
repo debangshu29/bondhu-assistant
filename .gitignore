@@ -7,6 +7,7 @@ build/
 app/build/
 update_server/
 local.properties
+keystore.properties
 *.apk
 *.aab
 *.keystore

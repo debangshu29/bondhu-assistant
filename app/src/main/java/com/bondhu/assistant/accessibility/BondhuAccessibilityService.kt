@@ -15,16 +15,19 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.provider.Settings
+import android.util.Log
 import android.view.Display
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import com.bondhu.assistant.model.VaultCard
 import com.bondhu.assistant.model.VaultEntry
 import com.bondhu.assistant.overlay.FloatingBondhuService
+import com.bondhu.assistant.privacy.AppLegitimacyChecker
 import com.bondhu.assistant.privacy.PrivacyGatekeeper
 import com.bondhu.assistant.vision.PrivacyBadgeBuilder
 import com.bondhu.assistant.vision.VisionFrame
 import kotlin.coroutines.resume
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
 
 enum class PendingGoalType {
@@ -365,7 +368,7 @@ class BondhuAccessibilityService : AccessibilityService() {
      * If `[index]` is a FAKE clickable search bar (not `isEditable`), taps it FIRST, waits for the
      * real EditText screen to slide open, types `text`, and submits IME Enter/Search automatically!
      */
-    fun smartTypeAndSubmit(
+    suspend fun smartTypeAndSubmit(
         index: Int,
         text: String,
         submitSearch: Boolean = true
@@ -383,13 +386,9 @@ class BondhuAccessibilityService : AccessibilityService() {
             tapNodeOrGesture(node, el.bounds)
         }
 
-        // Poll up to 5 x 350ms (1.75s) for slower search-screen transitions on 4 GB RAM phones!
+        // Non-blocking poll up to 5 x 350ms (1.75s) for slower search-screen transitions on 4 GB RAM phones!
         for (attempt in 1..5) {
-            try {
-                Thread.sleep(350L)
-            } catch (_: InterruptedException) {
-                return false
-            }
+            delay(350L)
             val freshRoot = getTargetAppRoot() ?: continue
             val realInput = findBestEditableInput(freshRoot)
             if (realInput != null) {
@@ -406,29 +405,8 @@ class BondhuAccessibilityService : AccessibilityService() {
         return fillAndMaybeSubmit(input, text, submitSearch)
     }
 
-    private fun findBestEditableInput(root: AccessibilityNodeInfo): AccessibilityNodeInfo? {
-        val q = ArrayDeque<AccessibilityNodeInfo>()
-        q.add(root)
-        var focusedInput: AccessibilityNodeInfo? = null
-        var searchInput: AccessibilityNodeInfo? = null
-        var anyInput: AccessibilityNodeInfo? = null
-        while (q.isNotEmpty()) {
-            val n = q.removeFirst()
-            if (n.isVisibleToUser && n.isEditable) {
-                if (n.isFocused) focusedInput = n
-                val desc = (n.hintText?.toString().orEmpty() + " " + n.contentDescription?.toString().orEmpty()).lowercase()
-                if (desc.contains("search") || desc.contains("find") || desc.contains("where") ||
-                    desc.contains("drop") || desc.contains("destination") || desc.contains("dish") ||
-                    desc.contains("product") || desc.contains("location")
-                ) {
-                    searchInput = n
-                }
-                if (anyInput == null) anyInput = n
-            }
-            for (i in 0 until n.childCount) n.getChild(i)?.let { q.add(it) }
-        }
-        return focusedInput ?: searchInput ?: anyInput
-    }
+    private fun findBestEditableInput(root: AccessibilityNodeInfo): AccessibilityNodeInfo? =
+        AccessibilityNodeActions.findBestEditableInput(root)
 
     /** Taps a normalized 0..1000 coordinate directly (for unlabelled custom icons, popup ×, etc.). */
     fun tapNormalized(normX: Int, normY: Int): Boolean {
@@ -454,25 +432,42 @@ class BondhuAccessibilityService : AccessibilityService() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
         val snap = captureRichScreenMap() ?: return null
         if (snap.isBlocked || PrivacyGatekeeper.isBlockedPackage(snap.packageName)) return null
+        // Android 15 system dialogs (permission popups, biometric prompts) block screenshots at OS level
+        if (AppLegitimacyChecker.isSystemDialogPackage(snap.packageName)) {
+            Log.i("BondhuA11y", "System dialog visible (${snap.packageName}) — using text-map fallback")
+            return null
+        }
 
         // Enforce Android's screenshot interval cooldown cleanly
         val now = SystemClock.uptimeMillis()
         val waitMs = (480L - (now - lastScreenshotMs)).coerceAtLeast(0L)
-        if (waitMs > 0L) {
-            kotlinx.coroutines.delay(waitMs)
-        }
+        if (waitMs > 0L) delay(waitMs)
         lastScreenshotMs = SystemClock.uptimeMillis()
 
+        val firstTry = takeAnnotatedScreenshotOnce(snap, vaultEntries, cards)
+        if (firstTry != null) return firstTry
+
+        // One polite retry after 320ms handles transient Android 15 rate-limit failures
+        delay(320L)
+        lastScreenshotMs = SystemClock.uptimeMillis()
+        return takeAnnotatedScreenshotOnce(snap, vaultEntries, cards)
+    }
+
+    private suspend fun takeAnnotatedScreenshotOnce(
+        snap: ScreenSnapshot,
+        vaultEntries: List<VaultEntry>,
+        cards: List<VaultCard>
+    ): VisionFrame? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
         // Hide Floating Bondhu bubble & card briefly so it never photographs itself!
         FloatingBondhuService.setTemporarilyHidden(true)
-        kotlinx.coroutines.delay(75L)
+        delay(75L)
 
         val dm = resources.displayMetrics
         val screenW = dm.widthPixels
         val screenH = dm.heightPixels
         val elements = snap.elements
         val pkg = snap.packageName
-
         val badges = elements.mapNotNull { el ->
             PrivacyBadgeBuilder.buildBadgeForElement(el, vaultEntries, cards)
         }
@@ -507,7 +502,8 @@ class BondhuAccessibilityService : AccessibilityService() {
                                     badges = badges
                                 ).copy(packageName = pkg)
                                 if (cont.isActive) cont.resume(frame)
-                            } catch (_: Exception) {
+                            } catch (e: Exception) {
+                                Log.w("BondhuA11y", "Screenshot encode error: ${e.javaClass.simpleName}")
                                 if (cont.isActive) cont.resume(null)
                             } finally {
                                 softCopy?.recycle()
@@ -517,12 +513,14 @@ class BondhuAccessibilityService : AccessibilityService() {
 
                         override fun onFailure(errorCode: Int) {
                             FloatingBondhuService.setTemporarilyHidden(false)
+                            Log.w("BondhuA11y", "takeScreenshot failed code=$errorCode pkg=$pkg")
                             if (cont.isActive) cont.resume(null)
                         }
                     }
                 )
-            } catch (_: Exception) {
+            } catch (e: Exception) {
                 FloatingBondhuService.setTemporarilyHidden(false)
+                Log.w("BondhuA11y", "takeScreenshot threw: ${e.javaClass.simpleName}")
                 if (cont.isActive) cont.resume(null)
             }
         }
@@ -572,21 +570,8 @@ class BondhuAccessibilityService : AccessibilityService() {
         return true
     }
 
-    private fun collectRichLabel(node: AccessibilityNodeInfo): String {
-        val sb = StringBuilder()
-        val stack = ArrayDeque<AccessibilityNodeInfo>()
-        stack.add(node)
-        var visited = 0
-        while (stack.isNotEmpty() && visited < 40) {
-            val cur = stack.removeFirst()
-            visited++
-            cur.hintText?.let { if (it.isNotBlank() && sb.length < 160) sb.append(it).append(' ') }
-            cur.contentDescription?.let { if (it.isNotBlank() && sb.length < 160) sb.append(it).append(' ') }
-            cur.text?.let { if (it.isNotBlank() && sb.length < 160) sb.append(it).append(' ') }
-            for (i in 0 until cur.childCount) cur.getChild(i)?.let { stack.add(it) }
-        }
-        return sb.toString().replace(Regex("\\s+"), " ").trim()
-    }
+    private fun collectRichLabel(node: AccessibilityNodeInfo): String =
+        AccessibilityNodeActions.collectRichLabel(node)
 
     /**
      * Reads visible elements & raw text STRICTLY ON-DEVICE IN RAM (never sent to AI!).
@@ -910,268 +895,40 @@ class BondhuAccessibilityService : AccessibilityService() {
         }
     }
 
-    private fun tapNodeOrGesture(node: AccessibilityNodeInfo?, bounds: Rect): Boolean {
-        if (node != null && node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
-        // Try clickable parent
-        var p = node?.parent
-        var hops = 0
-        while (p != null && hops < 3) {
-            if (p.isClickable && p.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
-            p = p.parent
-            hops++
-        }
-        // Gesture tap fallback at exact center of the element (works on custom Camera shutters & feeds!)
-        if (!bounds.isEmpty) {
-            val path = Path().apply { moveTo(bounds.exactCenterX(), bounds.exactCenterY()) }
-            return dispatchSimpleGesture(path, 70L)
-        }
-        return false
-    }
+    private fun tapNodeOrGesture(node: AccessibilityNodeInfo?, bounds: Rect): Boolean =
+        AccessibilityNodeActions.tapNodeOrGesture(this, node, bounds)
 
-    private fun dispatchSimpleGesture(path: Path, durationMs: Long): Boolean {
-        return try {
-            val stroke = GestureDescription.StrokeDescription(path, 0L, durationMs)
-            val gesture = GestureDescription.Builder().addStroke(stroke).build()
-            dispatchGesture(gesture, null, null)
-        } catch (_: Exception) {
-            false
-        }
-    }
+    private fun dispatchSimpleGesture(path: Path, durationMs: Long): Boolean =
+        AccessibilityNodeActions.dispatchSimpleGesture(this, path, durationMs)
 
-    private fun clickCameraShutterInternal(root: AccessibilityNodeInfo, pkg: String): Boolean {
-        val idSuffixes = listOf(
-            "shutter_button", "camera_shutter_button", "btn_shutter",
-            "capture_button", "photo_shutter_button", "v9_shutter_button_internal"
-        )
-        for (suffix in idSuffixes) {
-            if (clickById(root, "$pkg:id/$suffix")) return true
-        }
-        val descHits = listOf(
-            "Shutter", "Take photo", "Take picture", "Capture", "Take a photo",
-            "Camera button", "Photo button", "Click photo", "Snap"
-        )
-        if (clickByDesc(root, descHits)) return true
+    private fun clickCameraShutterInternal(root: AccessibilityNodeInfo, pkg: String): Boolean =
+        AccessibilityNodeActions.clickCameraShutter(this, root, pkg)
 
-        // Fallback: tap a centered button in the bottom 28% of the screen (standard camera shutter zone!)
-        val dm = resources.displayMetrics
-        val centerX = dm.widthPixels / 2
-        val minTop = (dm.heightPixels * 0.68f).toInt()
-        val rect = Rect()
-        val q = ArrayDeque<AccessibilityNodeInfo>()
-        q.add(root)
-        var best: Pair<AccessibilityNodeInfo, Rect>? = null
-        var bestDist = Int.MAX_VALUE
-        while (q.isNotEmpty()) {
-            val n = q.removeFirst()
-            if (n.isClickable && n.isVisibleToUser) {
-                n.getBoundsInScreen(rect)
-                if (rect.top >= minTop && rect.width() >= dpPx(48) && rect.height() >= dpPx(48)) {
-                    val dist = kotlin.math.abs(rect.centerX() - centerX)
-                    if (dist < dpPx(90) && dist < bestDist) {
-                        bestDist = dist
-                        best = n to Rect(rect)
-                    }
-                }
-            }
-            for (i in 0 until n.childCount) n.getChild(i)?.let { q.add(it) }
-        }
-        if (best != null) {
-            return tapNodeOrGesture(best.first, best.second)
-        }
-        // Final hardware-agnostic gesture tap on bottom-center shutter circle ONLY inside camera packages
-        if (isCameraPackage(pkg)) {
-            val path = Path().apply {
-                moveTo(dm.widthPixels / 2f, dm.heightPixels * 0.855f)
-            }
-            return dispatchSimpleGesture(path, 90L)
-        }
-        return false
-    }
+    private fun isYouTubeVideoPlayingScreen(root: AccessibilityNodeInfo): Boolean =
+        AccessibilityNodeActions.isYouTubeVideoPlayingScreen(root)
 
-    private fun isYouTubeVideoPlayingScreen(root: AccessibilityNodeInfo): Boolean {
-        val ids = listOf(
-            "com.google.android.youtube:id/player_fragment_container",
-            "com.google.android.youtube:id/watch_player"
-        )
-        for (id in ids) {
-            val nodes = root.findAccessibilityNodeInfosByViewId(id)
-            if (!nodes.isNullOrEmpty()) return true
-        }
-        val q = ArrayDeque<AccessibilityNodeInfo>()
-        q.add(root)
-        while (q.isNotEmpty()) {
-            val n = q.removeFirst()
-            val d = n.contentDescription?.toString().orEmpty()
-            if (d.equals("Pause video", ignoreCase = true) || d.equals("Play video", ignoreCase = true) ||
-                d.equals("Minimise player", ignoreCase = true) || d.equals("Minimize player", ignoreCase = true)
-            ) {
-                return true
-            }
-            for (i in 0 until n.childCount) n.getChild(i)?.let { q.add(it) }
-        }
-        return false
-    }
+    private fun clickOrdinalContentCard(root: AccessibilityNodeInfo, ordinal: Int, query: String): Boolean =
+        AccessibilityNodeActions.clickOrdinalContentCard(this, root, ordinal, query)
 
-    private fun clickOrdinalContentCard(root: AccessibilityNodeInfo, ordinal: Int, query: String): Boolean {
-        val cards = findContentCards(root, query)
-        if (cards.isEmpty()) return false
-        val target = if (ordinal == -1) cards.last() else cards.getOrNull((ordinal - 1).coerceAtLeast(0)) ?: cards.first()
-        val r = Rect()
-        target.first.getBoundsInScreen(r)
-        return tapNodeOrGesture(target.first, r)
-    }
+    private fun findContentCards(root: AccessibilityNodeInfo, query: String): List<Pair<AccessibilityNodeInfo, String>> =
+        AccessibilityNodeActions.findContentCards(resources.displayMetrics, root, query)
 
-    private fun findContentCards(root: AccessibilityNodeInfo, query: String): List<Pair<AccessibilityNodeInfo, String>> {
-        val dm = resources.displayMetrics
-        val screenW = dm.widthPixels
-        val screenH = dm.heightPixels
-        val minTop = (screenH * 0.14f).toInt()
-        val maxBottom = (screenH * 0.89f).toInt()
-        val queryWords = query.lowercase()
-            .split(Regex("\\s+"))
-            .filter { it.length >= 3 && it !in setOf("song", "music", "video", "play", "open", "the", "and") }
-        val skipPhrases = listOf(
-            "sponsored", "ad ", "search", "voice search", "filter", "navigate up", "back",
-            "cast", "more actions", "subscribe", "share", "menu", "clear", "shorts", "home", "subscriptions", "library"
-        )
+    private fun collectSubtreeLabel(node: AccessibilityNodeInfo): String =
+        AccessibilityNodeActions.collectSubtreeLabel(node)
 
-        val preferred = mutableListOf<Pair<AccessibilityNodeInfo, String>>()
-        val fallbackLarge = mutableListOf<Pair<AccessibilityNodeInfo, String>>()
-        val rect = Rect()
-        val seenTops = mutableListOf<Int>()
+    private fun fillOtpInput(root: AccessibilityNodeInfo, otp: String): Boolean =
+        AccessibilityNodeActions.fillOtpInput(root, otp)
 
-        val q = ArrayDeque<AccessibilityNodeInfo>()
-        q.add(root)
-        while (q.isNotEmpty()) {
-            val n = q.removeFirst()
-            if (n.isClickable && n.isVisibleToUser) {
-                n.getBoundsInScreen(rect)
-                val w = rect.width()
-                val h = rect.height()
-                val inBand = rect.top >= minTop && rect.top <= maxBottom && w >= screenW * 0.52f && h >= dpPx(64)
-                if (inBand) {
-                    val combined = collectSubtreeLabel(n)
-                    val low = combined.lowercase()
-                    val isSkip = skipPhrases.any { low.startsWith(it) || low == it.trim() } ||
-                        low.contains("sponsored") || low.contains("install now")
-                    if (!isSkip) {
-                        val hasMeta = low.contains("view") ||
-                            low.contains("ago") ||
-                            low.contains("minute") ||
-                            low.contains("second") ||
-                            low.contains("hour") ||
-                            low.contains("go to channel") ||
-                            low.contains("play video") ||
-                            combined.length >= 22
-                        val matchesQuery = queryWords.isNotEmpty() && queryWords.any { low.contains(it) }
-                        if (hasMeta || matchesQuery) {
-                            preferred.add(n to combined)
-                        } else if (h >= dpPx(130)) {
-                            fallbackLarge.add(n to combined)
-                        }
-                    }
-                }
-            }
-            for (i in 0 until n.childCount) n.getChild(i)?.let { q.add(it) }
-        }
+    private fun clickById(root: AccessibilityNodeInfo, viewId: String): Boolean =
+        AccessibilityNodeActions.clickById(root, viewId)
 
-        val rawSorted = (if (preferred.isNotEmpty()) preferred else fallbackLarge)
-            .sortedBy { (node, _) ->
-                val r = Rect()
-                node.getBoundsInScreen(r)
-                r.top
-            }
+    private fun clickByDesc(root: AccessibilityNodeInfo, targets: List<String>): Boolean =
+        AccessibilityNodeActions.clickByDesc(root, targets)
 
-        // Dedupe overlapping nested clickable nodes that represent the same video/chat card
-        val unique = mutableListOf<Pair<AccessibilityNodeInfo, String>>()
-        for (item in rawSorted) {
-            item.first.getBoundsInScreen(rect)
-            if (seenTops.none { kotlin.math.abs(it - rect.top) < dpPx(48) }) {
-                seenTops.add(rect.top)
-                unique.add(item)
-            }
-        }
-        return unique
-    }
+    private fun clickByText(root: AccessibilityNodeInfo, targets: List<String>): Boolean =
+        AccessibilityNodeActions.clickByText(root, targets)
 
-    private fun collectSubtreeLabel(node: AccessibilityNodeInfo): String {
-        val sb = StringBuilder()
-        val stack = ArrayDeque<AccessibilityNodeInfo>()
-        stack.add(node)
-        var visited = 0
-        while (stack.isNotEmpty() && visited < 28) {
-            val cur = stack.removeFirst()
-            visited++
-            cur.contentDescription?.let { if (it.isNotBlank()) sb.append(it).append(' ') }
-            cur.text?.let { if (it.isNotBlank()) sb.append(it).append(' ') }
-            for (i in 0 until cur.childCount) cur.getChild(i)?.let { stack.add(it) }
-        }
-        return sb.toString().trim()
-    }
-
-    private fun fillOtpInput(root: AccessibilityNodeInfo, otp: String): Boolean {
-        val q = ArrayDeque<AccessibilityNodeInfo>()
-        q.add(root)
-        while (q.isNotEmpty()) {
-            val n = q.removeFirst()
-            if (n.isEditable && n.isFocusable) {
-                val hint = (n.hintText?.toString().orEmpty() + " " + n.contentDescription?.toString().orEmpty()).lowercase()
-                if (hint.contains("otp") || hint.contains("code") || hint.contains("pin") || n.text.isNullOrBlank()) {
-                    val args = Bundle().apply {
-                        putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, otp)
-                    }
-                    if (n.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) return true
-                }
-            }
-            for (i in 0 until n.childCount) n.getChild(i)?.let { q.add(it) }
-        }
-        return false
-    }
-
-    private fun clickById(root: AccessibilityNodeInfo, viewId: String): Boolean {
-        val nodes = root.findAccessibilityNodeInfosByViewId(viewId) ?: return false
-        for (node in nodes) {
-            if (node.isClickable && node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
-            var p = node.parent
-            while (p != null) {
-                if (p.isClickable && p.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
-                p = p.parent
-            }
-        }
-        return false
-    }
-
-    private fun clickByDesc(root: AccessibilityNodeInfo, targets: List<String>): Boolean {
-        val q = ArrayDeque<AccessibilityNodeInfo>()
-        q.add(root)
-        while (q.isNotEmpty()) {
-            val n = q.removeFirst()
-            val desc = n.contentDescription?.toString().orEmpty()
-            if (targets.any { desc.equals(it, ignoreCase = true) || desc.contains(it, ignoreCase = true) }) {
-                if (n.isClickable && n.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
-                n.parent?.let { p ->
-                    if (p.isClickable && p.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
-                }
-            }
-            for (i in 0 until n.childCount) n.getChild(i)?.let { q.add(it) }
-        }
-        return false
-    }
-
-    private fun clickByText(root: AccessibilityNodeInfo, targets: List<String>): Boolean {
-        for (t in targets) {
-            val nodes = root.findAccessibilityNodeInfosByText(t) ?: continue
-            for (n in nodes) {
-                if (n.isClickable && n.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
-                n.parent?.let { p ->
-                    if (p.isClickable && p.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
-                }
-            }
-        }
-        return false
-    }
-
-    private fun dpPx(dp: Int): Int = (dp * resources.displayMetrics.density).toInt()
+    private fun dpPx(dp: Int): Int = AccessibilityNodeActions.dpPx(resources.displayMetrics, dp)
 
     companion object {
         @Volatile

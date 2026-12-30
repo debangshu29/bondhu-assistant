@@ -323,10 +323,11 @@ class OfflineIntentAndPhoneticTest {
         assertEquals(4.0f, filteredBiryani.minRating)
         assertTrue(filteredBiryani.searchText.lowercase().contains("biryani"))
 
-        // 4. Dynamic Smart Trust & Safe Card Payment Gates (NO rigid hardcoded list!)
+        // 4. Dynamic Smart Trust & Safe Card Payment Gates (tightened v4.0: Play Store unverified gets soft warning!)
         val playStoreWowEats = AppLegitimacyChecker.evaluateSignals("com.woweats.app", "WowEats", "com.android.vending", false)
-        assertEquals(AppTrustLevel.TRUSTED_STORE, playStoreWowEats.level)
-        assertTrue(playStoreWowEats.isTrusted)
+        assertEquals(AppTrustLevel.PLAY_STORE_UNVERIFIED, playStoreWowEats.level)
+        assertTrue(!playStoreWowEats.isTrusted)
+        assertTrue(playStoreWowEats.isSafeToBrowse)
 
         val sideloadUnknown = AppLegitimacyChecker.evaluateSignals("com.shady.apk", "FreeCash", "", false)
         assertEquals(AppTrustLevel.UNKNOWN_SOURCE, sideloadUnknown.level)
@@ -337,8 +338,9 @@ class OfflineIntentAndPhoneticTest {
         assertTrue(SafeCardPaymentEngine.maskedCardSummary(card).contains("1234"))
         assertTrue(!SafeCardPaymentEngine.maskedCardSummary(card).contains("42424242"))
 
-        // Play Store app (WowEats, even though NOT in hardcoded list!) under cap -> Allowed!
-        assertTrue(SafeCardPaymentEngine.evaluateGate(playStoreWowEats, 450, 5000, nowMs = 1000L) is PaymentGateDecision.Allowed)
+        // Unverified Play Store app (WowEats) under cap -> soft warning first, Allowed once user confirms!
+        assertTrue(SafeCardPaymentEngine.evaluateGate(playStoreWowEats, 450, 5000, nowMs = 1000L) is PaymentGateDecision.NeedsWarningOverride)
+        assertTrue(SafeCardPaymentEngine.evaluateGate(playStoreWowEats, 450, 5000, userOverrodeWarning = true, nowMs = 1000L) is PaymentGateDecision.Allowed)
         // Unknown sideloaded app under cap -> NeedsWarningOverride (user can still override!)
         assertTrue(SafeCardPaymentEngine.evaluateGate(sideloadUnknown, 450, 5000, nowMs = 1000L) is PaymentGateDecision.NeedsWarningOverride)
         assertTrue(SafeCardPaymentEngine.evaluateGate(sideloadUnknown, 450, 5000, userOverrodeWarning = true, nowMs = 1000L) is PaymentGateDecision.Allowed)
@@ -350,7 +352,7 @@ class OfflineIntentAndPhoneticTest {
         // Duplicate retry within 3 minutes -> ALWAYS HardBlocked!
         SafeCardPaymentEngine.recordAttempt("com.woweats.app", 1200, nowMs = 1000L)
         assertTrue(SafeCardPaymentEngine.evaluateGate(playStoreWowEats, 1200, 5000, nowMs = 20_000L) is PaymentGateDecision.HardBlocked)
-        assertTrue(SafeCardPaymentEngine.evaluateGate(playStoreWowEats, 1200, 5000, nowMs = 200_000L) is PaymentGateDecision.Allowed)
+        assertTrue(SafeCardPaymentEngine.evaluateGate(playStoreWowEats, 1200, 5000, userOverrodeWarning = true, nowMs = 200_000L) is PaymentGateDecision.Allowed)
 
         // Wallet, Address, Verified Bill vs P2P detection
         val amazonCheckout = CheckoutFeeInspector.inspect("Delivering to: 12 Park Street, Kolkata\nAmazon Pay Balance\nCredit Card\nCash on Delivery\nGrand Total ₹999")

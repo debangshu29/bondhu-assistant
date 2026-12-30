@@ -12,8 +12,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 
 /**
- * Emulator / QA-only command injector (STRICTLY active only in BuildConfig.DEBUG).
- * Zero UI clutter on your parents' phone! Lets automated QA type commands directly:
+ * Emulator / QA-only command injector (compiled ONLY into debug builds under src/debug/).
+ * Completely absent from release APKs!
  *   adb shell am broadcast -a com.bondhu.assistant.DEBUG_CMD --es text "Open YouTube"
  *   adb shell am broadcast -a com.bondhu.assistant.DEBUG_VISION_TEST
  */
@@ -48,7 +48,6 @@ class DebugCommandReceiver : BroadcastReceiver() {
                                     TAG,
                                     "VISION_TEST_OK pkg=${frame.packageName} size=${frame.widthPx}x${frame.heightPx} bytes=${frame.jpegBytesCount} marks=${frame.markCount} badges=${frame.badgeCount}"
                                 )
-                                // Save JPEG strictly in cacheDir so emulator QA can pull & visually inspect SoM boxes!
                                 val out = java.io.File(context.cacheDir, "debug_som_frame.jpg")
                                 out.writeBytes(android.util.Base64.decode(frame.jpegBase64, android.util.Base64.NO_WRAP))
                                 Log.i(TAG, "VISION_TEST_SAVED path=${out.absolutePath}")

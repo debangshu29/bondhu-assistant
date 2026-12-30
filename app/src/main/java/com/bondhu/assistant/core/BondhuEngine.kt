@@ -89,7 +89,6 @@ class BondhuEngine(private val appContext: Context) {
     private var expectFollowUpAfterSpeak: Boolean = false
     private var emergencyCallIndex: Int = -1
     private var pendingFormFillPlan: List<PlannedFieldFill> = emptyList()
-    private var pendingSearchPlan: SmartSearchPlan? = null
     private var pendingCardFillPlan: List<PlannedCardFieldFill> = emptyList()
     private var pendingCardPayPkg: String = ""
     private var pendingCardPayAmount: Int? = null
@@ -529,131 +528,23 @@ class BondhuEngine(private val appContext: Context) {
         )
     }
 
-    fun triggerFillOtp() {
-        val otp = MessageInbox.getFreshOtpOrNull()
-        if (otp == null) {
-            respond("এই ফোনে গত ২ মিনিটে কোনো নতুন OTP আসেনি। হয়তো কার্ডটি অন্য ফোন নম্বরে যুক্ত আছে।")
-            return
-        }
-        askConfirm(
-            prompt = "${otp.sender} থেকে একটি OTP পেয়েছি। বসিয়ে Submit করব? Yes বা No বলুন।",
-            action = "SUBMIT_OTP",
-            label = "Fill & Submit OTP"
-        )
-    }
+    fun triggerFillOtp() = BondhuMessageHandlers.triggerFillOtp(::respond, ::askConfirm)
 
-    fun queueWhatsAppReply(senderName: String, replyText: String) {
-        val contact = ContactsHelper.findByName(appContext, senderName, prefs, vaultStore)
-        val phone = contact?.phoneNumber.orEmpty()
-        askConfirm(
-            prompt = "$senderName-কে WhatsApp-এ লিখব: \"$replyText\"। পাঠাব? Yes বা No বলুন।",
-            action = "WA_SEND:$senderName|$phone|$replyText",
-            label = "Send to $senderName"
-        )
-    }
+    fun queueWhatsAppReply(senderName: String, replyText: String) =
+        BondhuMessageHandlers.queueWhatsAppReply(appContext, prefs, vaultStore, senderName, replyText, ::askConfirm)
 
-    fun readUnreadMessagesAloud() {
-        val safeUnread = MessageInbox.unreadSafeMessages()
-        val sensitiveCount = MessageInbox.messages.value.count { !it.isRead && it.isSensitiveOtpOrBank }
-        if (safeUnread.isEmpty() && sensitiveCount == 0) {
-            respond("কোনো নতুন মেসেজ নেই। (No new messages.)")
-            return
-        }
-        val parts = mutableListOf<String>()
-        safeUnread.take(3).forEach { msg ->
-            if (msg.scamLevel == ScamLevel.SCAM.name) {
-                parts.add("WARNING: Scam message detected from ${msg.sender} (${msg.scamReason}). Link hidden for your safety — do NOT click or share OTP")
-            } else {
-                parts.add("${msg.sender} sent a ${msg.appName} message: ${msg.text.take(160)}")
-            }
-            MessageInbox.markRead(msg.id)
-        }
-        if (sensitiveCount > 0) {
-            parts.add("$sensitiveCount OTP or bank message was kept private and not read aloud.")
-        }
-        logsStore.logActivity("Read ${safeUnread.size.coerceAtMost(3)} message(s) aloud", "OFFLINE")
-        respond(parts.joinToString(". "))
-    }
+    fun readUnreadMessagesAloud() = BondhuMessageHandlers.readUnreadMessagesAloud(logsStore, ::respond)
 
-    fun readSingleMessage(sender: String, appName: String, text: String, isSensitive: Boolean, id: String) {
-        val item = MessageInbox.messages.value.firstOrNull { it.id == id }
-        MessageInbox.markRead(id)
-        when {
-            isSensitive -> respond("এই মেসেজে OTP বা ব্যাংকের তথ্য আছে — নিরাপত্তার জন্য জোরে পড়ছি না।")
-            item?.scamLevel == ScamLevel.SCAM.name -> respond("সাবধান! $sender থেকে আসা এই মেসেজটি স্ক্যাম (${item.scamReason})। নিরাপত্তার জন্য লিংকটি পড়ছি না — ক্লিক করবেন না বা OTP দেবেন না।")
-            else -> respond("$sender sent a $appName message: ${text.take(220)}")
-        }
-    }
+    fun readSingleMessage(sender: String, appName: String, text: String, isSensitive: Boolean, id: String) =
+        BondhuMessageHandlers.readSingleMessage(sender, appName, text, isSensitive, id, ::respond)
 
-    fun simulateTestMessages() {
-        MessageInbox.addIncoming(
-            appName = "SMS",
-            packageName = "com.bondhu.test",
-            sender = "Didi (Test)",
-            text = "I will reach home by 7 PM today.",
-            notificationKey = "test_safe_${System.currentTimeMillis()}",
-            replyHandle = null
-        )
-        MessageInbox.addIncoming(
-            appName = "SMS",
-            packageName = "com.bondhu.test",
-            sender = "BANK-TEST",
-            text = "Your OTP for login is 482910. Do not share.",
-            notificationKey = "test_otp_${System.currentTimeMillis()}",
-            replyHandle = null
-        )
-        MessageInbox.addIncoming(
-            appName = "SMS",
-            packageName = "com.bondhu.test",
-            sender = "VK-PWRBIL (Test)",
-            text = "URGENT: Your electricity will be disconnected tonight. Update KYC now: http://bit.ly/pay-now-kyc",
-            notificationKey = "test_scam_${System.currentTimeMillis()}",
-            replyHandle = null
-        )
-    }
+    fun simulateTestMessages() = BondhuMessageHandlers.simulateTestMessages()
 
-    /** Phase 3: Checks any SMS/WhatsApp/link offline first, then verifies via sanitized Free AI! */
     fun checkScamWithAi(
         rawText: String,
         messageId: String? = null,
         onResult: (ScamCheckResult) -> Unit
-    ) {
-        val offline = ScamShield.analyzeOffline(rawText)
-        onResult(offline)
-        scope.launch {
-            val sanitized = PrivacyGatekeeper.sanitizeForCloud(
-                rawText = rawText,
-                vaultEntries = vaultStore.loadEntries(),
-                emergencyPhone = prefs.emergencyContactPhone
-            )
-            val prompt = ScamShield.buildAiVerificationPrompt(sanitized.sanitizedText)
-            val aiRes = aiRouter.ask(userPrompt = prompt, conversationContext = "")
-            val finalResult = if (aiRes.success) {
-                ScamShield.parseAiVerdict(aiRes.text, offline)
-            } else {
-                offline
-            }
-            if (messageId != null) {
-                MessageInbox.updateScamResult(
-                    id = messageId,
-                    level = finalResult.level,
-                    reason = finalResult.reasons.firstOrNull().orEmpty()
-                )
-            }
-            logsStore.logActivity(
-                "Scam check: ${finalResult.level.name} (${if (finalResult.checkedByAi) "AI" else "Offline"})",
-                "PRIVACY"
-            )
-            if (finalResult.level == ScamLevel.SCAM) {
-                FamilyAlertHelper.postLocalAlert(
-                    appContext,
-                    "⚠ Bondhu Scam Check: SCAM",
-                    finalResult.advice
-                )
-            }
-            onResult(finalResult)
-        }
-    }
+    ) = BondhuMessageHandlers.checkScamWithAi(appContext, scope, prefs, vaultStore, logsStore, aiRouter, rawText, messageId, onResult)
 
     /**
      * v2.0.0 Multimodal Vision Agent Loop (modeled on Open-AutoGLM-Android + Mobile-Agent-v2 + Set-of-Mark!):
@@ -1019,218 +910,49 @@ class BondhuEngine(private val appContext: Context) {
         respond("$openMsg '${plan.searchText}' সার্চ করছি (স্ক্রিনেই দেখতে পাবেন)।$tail$helperNote")
     }
 
-    /** Phase 4: Lists ALL available payment options (Wallet / Card / Cash) + verifies delivery address! */
-    private fun handleListPaymentOptions() {
-        val svc = BondhuAccessibilityService.instance
-        if (svc == null) {
-            respond("পেমেন্ট অপশন দেখতে Family Setup → Auto-Tap Helper চালু করুন।")
-            return
-        }
-        val local = svc.captureLocalOnlyScreenElements()
-        if (local == null) {
-            respond("এই পেমেন্ট স্ক্রিনটি নিরাপত্তা কারণে লক করা আছে।")
-            return
-        }
-        val (pkg, els) = local
-        val report = CheckoutFeeInspector.inspect(els.joinToString("\n") { it.label })
-        val trust = AppLegitimacyChecker.evaluate(appContext, pkg)
-        if (report.isP2PTransferScreen) {
-            logsStore.logActivity("Blocked P2P transfer screen on ${trust.appLabel}", "PRIVACY")
-            respond("নিরাপত্তার জন্য অন্য কাউকে সরাসরি টাকা পাঠানো (Send Money / P2P) আমি করি না। শুধু ভেরিফায়েড বিল বা অর্ডার পেমেন্টে সাহায্য করি।")
-            return
-        }
-        val trustNote = if (!trust.isTrusted) " (সতর্কতা: এই অ্যাপটি Play Store থেকে ইনস্টল করা নয়!) " else ""
-        respond(trustNote + report.buildOptionsPrompt(trust.appLabel), openFollowUp = true)
-    }
+    private fun handleListPaymentOptions() =
+        BondhuPaymentHandlers.listPaymentOptions(appContext, logsStore, ::respond)
 
-    /** Phase 4: Checks checkout fees 100% locally before choosing Cash vs Card! */
-    private fun handleCheckCheckoutFees() {
-        val svc = BondhuAccessibilityService.instance
-        if (svc == null) {
-            respond("চেকআউট ফি দেখতে Family Setup → Auto-Tap Helper চালু করুন।")
-            return
-        }
-        val local = svc.captureLocalOnlyScreenElements()
-        if (local == null) {
-            respond("এই পেমেন্ট স্ক্রিনটি নিরাপত্তা কারণে লক করা আছে।")
-            return
-        }
-        val (pkg, els) = local
-        val report = CheckoutFeeInspector.inspect(els.joinToString("\n") { it.label })
-        val trust = AppLegitimacyChecker.evaluate(appContext, pkg)
-        if (report.hasExtraCashFee) {
-            respond(report.buildWarningMessage(trust.appLabel), openFollowUp = true)
-        } else {
-            respond(report.buildOptionsPrompt(trust.appLabel), openFollowUp = true)
-        }
-    }
+    private fun handleCheckCheckoutFees() =
+        BondhuPaymentHandlers.checkCheckoutFees(appContext, ::respond)
 
-    private fun handlePayWithCash(allowExtraFee: Boolean) {
-        val svc = BondhuAccessibilityService.instance
-        if (svc == null) {
-            respond("Cash বেছে নিতে Family Setup → Auto-Tap Helper চালু করুন।")
-            return
-        }
-        val local = svc.captureLocalOnlyScreenElements()
-        if (local == null) {
-            respond("এই স্ক্রিনটি পড়তে পারছি না — দয়া করে নিজে Cash বেছে নিন।")
-            return
-        }
-        val (pkg, els) = local
-        val report = CheckoutFeeInspector.inspect(els.joinToString("\n") { it.label })
-        val trust = AppLegitimacyChecker.evaluate(appContext, pkg)
-        pendingCashAppName = trust.appLabel
-        if (report.hasExtraCashFee && !allowExtraFee) {
-            // MANDATORY Phase 4 fee warning BEFORE picking Cash — user can still reply "Cash is okay"!
-            respond(report.buildWarningMessage(trust.appLabel), openFollowUp = true)
-            return
-        }
-        val addrNote = report.deliveryAddressHint?.let { " ডেলিভারি ঠিকানা: '$it'।" }.orEmpty()
-        val feeNote = if (report.hasExtraCashFee && allowExtraFee) {
-            " (অতিরিক্ত ${report.codExtraFeeRs?.let { "₹$it" } ?: "ফি"} সহ)"
-        } else ""
-        val totalStr = report.totalAmountRs?.let { " (₹$it)" }.orEmpty()
-        askConfirm(
-            prompt = "${trust.appLabel}-এ Cash on Delivery$totalStr$feeNote বেছে নেব?$addrNote Yes বা No বলুন।",
-            action = "CASH_SELECT_CONFIRMED",
-            label = "Choose Cash"
+    private fun handlePayWithCash(allowExtraFee: Boolean) =
+        BondhuPaymentHandlers.payWithCash(
+            appContext = appContext,
+            allowExtraFee = allowExtraFee,
+            setCashAppName = { pendingCashAppName = it },
+            respond = ::respond,
+            askConfirm = ::askConfirm
         )
-    }
 
-    private fun handlePayWithCard(cardHint: String, userOverrodeWarning: Boolean) {
-        val svc = BondhuAccessibilityService.instance
-        if (svc == null) {
-            respond("কার্ড বসানোর জন্য Family Setup → Auto-Tap Helper চালু করুন।")
-            return
-        }
-        val cards = vaultStore.loadCards()
-        val chosen = SafeCardPaymentEngine.pickCard(cards, cardHint)
-        if (chosen == null) {
-            respond("Family Setup → Vault-এ আগে একটি Debit বা Credit কার্ড সেভ করে দিন।")
-            return
-        }
-        val local = svc.captureLocalOnlyScreenElements()
-        if (local == null) {
-            respond("ব্যাংক বা লক করা পেমেন্ট স্ক্রিনটি অটো-ফিল করা যায় না — দয়া করে নিজে লিখুন বা ফ্যামিলিকে ডাকুন।")
-            return
-        }
-        val (pkg, els) = local
-        val report = CheckoutFeeInspector.inspect(els.joinToString("\n") { it.label })
-        val trust = AppLegitimacyChecker.evaluate(appContext, pkg)
-        val decision = SafeCardPaymentEngine.evaluateGate(
-            trust = trust,
-            amountRs = report.totalAmountRs,
-            maxLimitRs = prefs.maxPaymentLimitRs,
-            isP2PTransfer = report.isP2PTransferScreen,
-            userOverrodeWarning = userOverrodeWarning
+    private fun handlePayWithCard(cardHint: String, userOverrodeWarning: Boolean) =
+        BondhuPaymentHandlers.payWithCard(
+            appContext = appContext,
+            prefs = prefs,
+            vaultStore = vaultStore,
+            logsStore = logsStore,
+            cardHint = cardHint,
+            userOverrodeWarning = userOverrodeWarning,
+            setPendingPlan = { plan, pkg, amt ->
+                pendingCardFillPlan = plan
+                pendingCardPayPkg = pkg
+                pendingCardPayAmount = amt
+            },
+            respond = ::respond,
+            askConfirm = ::askConfirm
         )
-        when (decision) {
-            is PaymentGateDecision.HardBlocked -> {
-                logsStore.logActivity("Blocked payment on ${trust.appLabel}: ${decision.reason.take(60)}", "PRIVACY")
-                FamilyAlertHelper.postLocalAlert(appContext, "Bondhu Payment Stopped", decision.reason)
-                respond(decision.reason)
-                return
-            }
-            is PaymentGateDecision.NeedsWarningOverride -> {
-                logsStore.logActivity("Unknown-source warning on ${trust.appLabel} (${trust.installerSource})", "PRIVACY")
-                askConfirm(
-                    prompt = decision.warning,
-                    action = "OVERRIDE_CARD_PAY:$cardHint",
-                    label = "Confirm Payment"
-                )
-                return
-            }
-            PaymentGateDecision.Allowed -> { /* proceed safely below */ }
-        }
-        val plan = SafeCardPaymentEngine.planCardFill(els, chosen)
-        if (plan.isEmpty()) {
-            respond("এই স্ক্রিনে কার্ড নম্বর/CVV ঘরগুলো দেখতে পাচ্ছি না। কার্ড অপশনটি খুললে আবার বলুন 'Pay with card'।")
-            return
-        }
-        pendingCardFillPlan = plan
-        pendingCardPayPkg = pkg
-        pendingCardPayAmount = report.totalAmountRs
-        val amtText = report.totalAmountRs?.let { " ₹$it দিতে" } ?: ""
-        val addrNote = report.deliveryAddressHint?.let { " ডেলিভারি ঠিকানা: '$it'।" }.orEmpty()
-        val masked = SafeCardPaymentEngine.maskedCardSummary(chosen)
-        askConfirm(
-            prompt = "${trust.appLabel}-এ$amtText $masked কার্ডের তথ্য অফলাইনে বসাব?$addrNote (কোনো তথ্য AI-তে যাবে না, OTP এলে আগে জিজ্ঞেস করব!) Yes বা No বলুন।",
-            action = "CARD_FILL_CONFIRMED",
-            label = "Fill $masked"
-        )
-    }
 
-    private fun handleBillOrServiceShortcut(category: String) {
-        val env = PhoneEnvironmentInspector.inspect(appContext)
-        if (category == "INCOME_TAX") {
-            val bill = vaultStore.loadHouseholdBills().firstOrNull { it.category == com.bondhu.assistant.model.BillCategory.INCOME_TAX }
-            val dueText = if (bill?.dueMonth != null && bill.dueDay != null) {
-                "Reminder set for ${bill.dueDay}/${bill.dueMonth} every year."
-            } else {
-                "You can set the yearly Income Tax reminder inside Family Setup → Bills."
-            }
-            respond("Income Tax is a yearly reminder (incometax.gov.in). $dueText")
-            return
-        }
-        if (category == "CREDIT_CARD_BILL") {
-            val bbpsHub = env.bestBbpsBillHub
-            if (bbpsHub != null) {
-                logsStore.logActivity("Opened BBPS hub ${bbpsHub.second} for Credit Card Bill", "PAYMENT")
-                respond(PhoneActions.openAppByPackage(appContext, bbpsHub.first, bbpsHub.second) + " Go to Bill Pay (BBPS) → Credit Card Bill to pay with Debit Card + OTP (or use your card issuer's official portal).")
-            } else {
-                respond("For Credit Card bills, use your card issuer's official Quick-Pay / BillDesk portal or BBPS inside MyJio/Airtel Thanks (RuPay/Debit Card + OTP). For bank apps, say 'Banking mode' first.")
-            }
-            return
-        }
-        if (category == "RECHARGE" && env.bestRechargeApp != null) {
-            val (pkg, label) = env.bestRechargeApp
-            logsStore.logActivity("Opened SIM-matched recharge app: $label (${env.simCarrier})", "PAYMENT")
-            respond(PhoneActions.openAppByPackage(appContext, pkg, label) + " (Detected SIM: ${env.simCarrier}.) Check your active plan, pick your recharge plan, and say 'Check fees' or 'Pay with card' at checkout.")
-            return
-        }
-        val candidates = OfficialSourceWhitelist.CATEGORY_APP_CANDIDATES[category].orEmpty()
-        val installed = candidates.firstOrNull { (pkg, _) ->
-            appContext.packageManager.getLaunchIntentForPackage(pkg) != null
-        } ?: env.bestBbpsBillHub
-        if (installed != null) {
-            logsStore.logActivity("Opened official $category app: ${installed.second}", "PAYMENT")
-            respond(PhoneActions.openAppByPackage(appContext, installed.first, installed.second) + " When you reach the payment page, say 'Check fees' or 'Pay with card'.")
-        } else {
-            val suggestions = candidates.joinToString(" / ") { it.second }.ifBlank { "MyJio / official provider app" }
-            respond("Could not find an official app for $category. Please install $suggestions (for safety I never use unknown payment links).")
-        }
-    }
+    private fun handleBillOrServiceShortcut(category: String) =
+        BondhuPaymentHandlers.billOrServiceShortcut(appContext, vaultStore, logsStore, category, ::respond)
 
-    /** Phase 3: Safely matches editable form fields on ANY allowed app against the offline Vault. */
-    fun triggerFillForm() {
-        val svc = BondhuAccessibilityService.instance
-        if (svc == null) {
-            respond("ফর্ম পূরণ করতে Family Setup → Auto-Tap Helper চালু করুন।")
-            return
-        }
-        val snap = svc.captureScreenMap()
-        if (snap == null || snap.elements.isEmpty()) {
-            respond("এই স্ক্রিনে কোনো ফর্ম খুঁজে পাইনি।")
-            return
-        }
-        if (snap.isBlocked) {
-            logsStore.logActivity("Blocked form-fill on payment/banking screen: ${snap.packageName}", "PRIVACY")
-            respond("এটি ব্যাংক বা পেমেন্ট স্ক্রিন — নিরাপত্তার জন্য এখানে অটো-ফিল করছি না।")
-            return
-        }
-        val plan = VaultFormFiller.planFormFill(snap.elements, vaultStore.loadEntries())
-        if (plan.isEmpty()) {
-            respond("এই ফর্মের কোনো ঘরের সাথে Vault-এর তথ্য মেলেনি।")
-            return
-        }
-        pendingFormFillPlan = plan
-        val fieldsSummary = plan.joinToString(", ") { it.safeMask }
-        askConfirm(
-            prompt = "আমি অফলাইনে এই ঘরগুলো পূরণ করতে পারি: $fieldsSummary। পূরণ করব? (Submit করব না!) Yes বা No বলুন।",
-            action = "FILL_FORM_CONFIRMED",
-            label = "Fill ${plan.size} field(s)"
+    fun triggerFillForm() =
+        BondhuPaymentHandlers.triggerFillForm(
+            vaultStore = vaultStore,
+            logsStore = logsStore,
+            setFormPlan = { pendingFormFillPlan = it },
+            respond = ::respond,
+            askConfirm = ::askConfirm
         )
-    }
 
     /** Phase 3: Queues a secret-free safety alert to Priority Emergency Contact #1 (always asks Yes/No!). */
     fun triggerAlertFamily(reason: String) {
@@ -1358,19 +1080,6 @@ class BondhuEngine(private val appContext: Context) {
                 }
             }
 
-            // Step 2.5: Phase 4 Smart Pre-Search Clarification reply ("no, just laptop" or "HP under 40k")
-            val waitingSearch = pendingSearchPlan
-            if (waitingSearch != null && _ui.value.pendingConfirmation == null) {
-                pendingSearchPlan = null
-                val finalQuery = if (SmartSearchAssistant.isGenericContinueAnswer(trimmed)) {
-                    waitingSearch.searchText
-                } else {
-                    "${waitingSearch.searchText} $trimmed"
-                }
-                launchVisibleInAppSearch(waitingSearch.copy(searchText = finalQuery, needsClarification = false))
-                return@launch
-            }
-
             // Step 3: Dual-pass offline intent matching!
             // Pass A: Original text (preserves exact contact names like "রাহুল" / "মা"!)
             // Pass B: ML Kit offline English translation (catches ANY natural Bengali phrasing!)
@@ -1484,9 +1193,6 @@ class BondhuEngine(private val appContext: Context) {
                         }
                         logsStore.logActivity("Asked: ${trimmed.take(55)}", if (result.success) "AI" else "PRIVACY")
                         _ui.update { it.copy(activeTaskSummary = "") }
-                        if (result.success && tryHandleScreenCommand(result.text)) {
-                            return@launch
-                        }
                         if (result.success && tryHandleStructuredAiAction(result.text)) {
                             return@launch
                         }
@@ -1537,12 +1243,7 @@ class BondhuEngine(private val appContext: Context) {
             }
             is OfflineCommand.SmartAppSearch -> {
                 val plan = SmartSearchAssistant.buildPlan(cmd.appName, cmd.query)
-                if (plan.needsClarification) {
-                    pendingSearchPlan = plan
-                    respond(plan.clarificationQuestion, openFollowUp = true)
-                } else {
-                    launchVisibleInAppSearch(plan)
-                }
+                launchVisibleInAppSearch(plan.copy(needsClarification = false))
             }
             OfflineCommand.CheckCheckoutFees -> handleCheckCheckoutFees()
             OfflineCommand.ListPaymentOptions -> handleListPaymentOptions()
@@ -1722,120 +1423,6 @@ class BondhuEngine(private val appContext: Context) {
                 logsStore.logActivity("Quick answer: ${rawText.take(40)}", "OFFLINE")
                 respond(cmd.text)
             }
-        }
-    }
-
-    /**
-     * Universal on-screen command executor for ANY non-blocked Android app!
-     * Stops and asks Yes/No confirmation before tapping risky payment/order/delete/submit buttons!
-     */
-    private fun tryHandleScreenCommand(aiText: String): Boolean {
-        val line = aiText.lines().firstOrNull { it.trim().startsWith("SCREEN:") }?.trim() ?: return false
-        val body = line.removePrefix("SCREEN:")
-        val parts = body.split("|")
-        val svc = BondhuAccessibilityService.instance
-        val riskyWords = listOf("pay", "buy", "order", "purchase", "checkout", "transfer", "delete", "remove", "uninstall", "send money", "confirm", "submit")
-
-        return when (parts.getOrNull(0)?.uppercase()) {
-            "ASK" -> {
-                val question = parts.drop(1).joinToString("|").trim().ifBlank { "কোনটা ট্যাপ করব?" }
-                respond(question, openFollowUp = true)
-                true
-            }
-            "SCROLL" -> {
-                val dir = parts.getOrNull(1)?.trim()?.lowercase().orEmpty().ifBlank { "down" }
-                if (svc == null) {
-                    respond("Auto-Tap Helper চালু নেই।")
-                } else {
-                    _ui.update { it.copy(state = BondhuState.IDLE, replyText = "স্ক্রল করছি…") }
-                    mainHandler.postDelayed({
-                        val ok = svc.scrollCurrentScreen(dir)
-                        logsStore.logActivity("Scrolled $dir (AI)", "SCREEN")
-                        _ui.update {
-                            it.copy(
-                                state = BondhuState.IDLE,
-                                replyText = if (ok) "স্ক্রল করেছি।" else "এই স্ক্রিনে স্ক্রল করা যাচ্ছে না।"
-                            )
-                        }
-                    }, 180L)
-                }
-                true
-            }
-            "BACK" -> {
-                if (svc != null) svc.goBack()
-                respond("পিছনে গেছি।")
-                true
-            }
-            "HOME" -> {
-                if (svc != null) svc.goHome()
-                respond("Home screen-এ এসেছি।")
-                true
-            }
-            "SHUTTER" -> {
-                respond(PhoneActions.takePhoto(appContext))
-                true
-            }
-            "ORDINAL" -> {
-                val token = parts.getOrNull(1)?.trim()?.lowercase().orEmpty()
-                val ord = if (token == "last") -1 else token.toIntOrNull() ?: 1
-                if (svc == null) {
-                    respond("Auto-Tap Helper চালু নেই।")
-                } else {
-                    val (ok, label) = svc.tapOrdinalItemOnCurrentScreen(ord)
-                    logsStore.logActivity("AI tapped ordinal $token: ${label.take(40)}", "SCREEN")
-                    respond(if (ok) "খুলে দিয়েছি: ${label.take(40)}" else "আইটেমটি খুঁজে পাইনি।")
-                }
-                true
-            }
-            "WA_CALL" -> {
-                val kind = if (parts.getOrNull(1)?.trim()?.equals("voice", ignoreCase = true) == true) "voice" else "video"
-                askConfirm(
-                    prompt = "এই WhatsApp চ্যাটে $kind call করব? Yes বা No বলুন।",
-                    action = "SCREEN_WA_CALL:$kind",
-                    label = "WhatsApp $kind call"
-                )
-                true
-            }
-            "TYPE" -> {
-                val idx = parts.getOrNull(1)?.trim()?.toIntOrNull() ?: return false
-                val text = parts.drop(2).joinToString("|").trim()
-                if (svc == null || text.isBlank()) {
-                    respond("Auto-Tap Helper চালু নেই।")
-                } else {
-                    _ui.update { it.copy(state = BondhuState.IDLE) }
-                    scope.launch(kotlinx.coroutines.Dispatchers.IO) {
-                        kotlinx.coroutines.delay(180L)
-                        val ok = svc.smartTypeAndSubmit(idx, text, submitSearch = true)
-                        logsStore.logActivity("Smart typed into #$idx: $text", "SCREEN")
-                        mainHandler.post {
-                            respond(if (ok) "লিখে সার্চ করেছি: \"$text\"" else "বক্সে লিখতে পারিনি।")
-                        }
-                    }
-                }
-                true
-            }
-            "TAP" -> {
-                val idx = parts.getOrNull(1)?.trim()?.toIntOrNull() ?: return false
-                if (svc == null) {
-                    respond("Auto-Tap Helper চালু নেই।")
-                    return true
-                }
-                val el = svc.getElementByIndex(idx)
-                val label = el?.label.orEmpty()
-                if (riskyWords.any { label.lowercase().contains(it) }) {
-                    askConfirm(
-                        prompt = "'${label.take(40)}' বাটনে ট্যাপ করব? Yes বা No বলুন।",
-                        action = "SCREEN_TAP:$idx",
-                        label = "Tap ${label.take(20)}"
-                    )
-                } else {
-                    val (ok, tappedLabel) = svc.tapElementByIndex(idx)
-                    logsStore.logActivity("AI tapped #$idx: ${tappedLabel.take(40)}", "SCREEN")
-                    respond(if (ok) "ট্যাপ করেছি: ${tappedLabel.take(35)}" else "ট্যাপ করতে পারিনি।")
-                }
-                true
-            }
-            else -> false
         }
     }
 

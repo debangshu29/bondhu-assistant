@@ -45,10 +45,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.bondhu.assistant.R
 import com.bondhu.assistant.model.AssistantUiSnapshot
 import com.bondhu.assistant.model.BondhuState
 import com.bondhu.assistant.model.ReminderItem
@@ -94,7 +96,7 @@ fun HomeScreen(
         ) {
             Column {
                 Text(
-                    text = "বন্ধু • Bondhu",
+                    text = stringResource(R.string.home_brand_title),
                     style = MaterialTheme.typography.headlineMedium,
                     color = BondhuColors.Ink
                 )
@@ -151,15 +153,15 @@ fun HomeScreen(
 
         // Short calm state badge
         val badgeText = when (snapshot.state) {
-            BondhuState.IDLE -> "Tap Bondhu to talk"
+            BondhuState.IDLE -> stringResource(R.string.home_tap_to_talk)
             BondhuState.LISTENING -> if (snapshot.countdownSecondsLeft > 0) {
                 "Listening… replying in ${snapshot.countdownSecondsLeft}s"
             } else {
-                "Listening… speak calmly"
+                stringResource(R.string.home_listening)
             }
-            BondhuState.THINKING -> "Thinking…"
-            BondhuState.WORKING -> "Doing it…"
-            BondhuState.SPEAKING -> "Bondhu is speaking"
+            BondhuState.THINKING -> stringResource(R.string.home_thinking)
+            BondhuState.WORKING -> stringResource(R.string.home_working)
+            BondhuState.SPEAKING -> stringResource(R.string.home_speaking)
             BondhuState.CONFIRMING -> "Please confirm: Yes or No?"
             BondhuState.ERROR -> "Let's try again"
         }
@@ -374,7 +376,7 @@ fun HomeScreen(
                         modifier = Modifier.size(30.dp)
                     )
                     Column {
-                        Text("Help / Call", style = MaterialTheme.typography.titleMedium, color = BondhuColors.Ink)
+                        Text(stringResource(R.string.home_help_call), style = MaterialTheme.typography.titleMedium, color = BondhuColors.Ink)
                         Text(
                             text = emergencyName,
                             style = MaterialTheme.typography.labelMedium,
@@ -415,7 +417,7 @@ fun HomeScreen(
                         modifier = Modifier.size(28.dp)
                     )
                     Column {
-                        Text("Messages", style = MaterialTheme.typography.titleMedium, color = BondhuColors.Ink)
+                        Text(stringResource(R.string.home_messages), style = MaterialTheme.typography.titleMedium, color = BondhuColors.Ink)
                         Text(
                             text = when {
                                 snapshot.scamAlertCount > 0 -> "⚠ ${snapshot.scamAlertCount} scam alert"
@@ -456,9 +458,9 @@ fun HomeScreen(
                         modifier = Modifier.size(28.dp)
                     )
                     Column {
-                        Text("Learn", style = MaterialTheme.typography.titleMedium, color = BondhuColors.Ink)
+                        Text(stringResource(R.string.home_learn), style = MaterialTheme.typography.titleMedium, color = BondhuColors.Ink)
                         Text(
-                            text = "Step by step",
+                            text = stringResource(R.string.home_learn_subtitle),
                             style = MaterialTheme.typography.labelMedium,
                             color = BondhuColors.MutedInk,
                             maxLines = 1
@@ -498,9 +500,9 @@ fun HomeScreen(
                     }
                     Spacer(modifier = Modifier.width(12.dp))
                     Column {
-                        Text("Floating Bondhu", style = MaterialTheme.typography.titleMedium, color = BondhuColors.Ink)
+                        Text(stringResource(R.string.home_floating_title), style = MaterialTheme.typography.titleMedium, color = BondhuColors.Ink)
                         Text(
-                            "Show cute character on all apps",
+                            stringResource(R.string.home_floating_subtitle),
                             style = MaterialTheme.typography.labelMedium,
                             color = BondhuColors.MutedInk
                         )
