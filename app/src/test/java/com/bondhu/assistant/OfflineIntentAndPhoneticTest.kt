@@ -12,8 +12,13 @@ import com.bondhu.assistant.actions.SmartSearchAssistant
 import com.bondhu.assistant.actions.VaultFormFiller
 import com.bondhu.assistant.core.AutopilotParser
 import com.bondhu.assistant.core.AutopilotStep
+import com.bondhu.assistant.core.PhoneEnvironmentInspector
+import com.bondhu.assistant.core.PhoneEnvironmentSnapshot
 import com.bondhu.assistant.model.AiProviderConfig
 import com.bondhu.assistant.model.AiProviderType
+import com.bondhu.assistant.model.BillCategory
+import com.bondhu.assistant.model.BillingCycle
+import com.bondhu.assistant.model.HouseholdBillProfile
 import com.bondhu.assistant.model.VaultCard
 import com.bondhu.assistant.model.VaultEntry
 import com.bondhu.assistant.privacy.AppLegitimacyChecker
@@ -607,5 +612,62 @@ class OfflineIntentAndPhoneticTest {
         assertTrue(VisionAgentProtocol.isBankOrUpiRequest("taka pathao"))
         assertTrue(!VisionAgentProtocol.isBankOrUpiRequest("জোমাটো খুলে বিরিয়ানি দেখাও"))
         assertTrue(!VisionAgentProtocol.isBankOrUpiRequest("অ্যামাজন খুলে ল্যাপটপ খোঁজো"))
+    }
+
+    @Test
+    fun v210HouseholdBillsCarrierDetectionAndMaskedContext() {
+        // Real verified WBSEDCL package name (no outdated package!)
+        assertTrue(OfficialSourceWhitelist.isTrustedPackageForPayment("in.wbsedcl.sahayogi"))
+        assertTrue(!OfficialSourceWhitelist.isTrustedPackageForPayment("com.wbsedcl.vidyutsahayogi"))
+        assertTrue(OfficialSourceWhitelist.isTrustedPackageForPayment("com.jio.myjio"))
+        assertTrue(OfficialSourceWhitelist.isTrustedPackageForPayment("cx.indianoil.in"))
+        assertTrue(OfficialSourceWhitelist.isTrustedPackageForPayment("com.lic.liccustomer"))
+
+        // Carrier normalization & smart recharge app selection
+        assertEquals("Jio", PhoneEnvironmentInspector.normalizeCarrierName("JIO 4G"))
+        assertEquals("Airtel", PhoneEnvironmentInspector.normalizeCarrierName("airtel india"))
+        assertEquals("Vi", PhoneEnvironmentInspector.normalizeCarrierName("Vodafone Idea"))
+
+        val installed = listOf(
+            "com.jio.myjio" to "MyJio",
+            "com.flipkart.android" to "Flipkart",
+            "cx.indianoil.in" to "IndianOil ONE"
+        )
+        assertEquals("com.jio.myjio", PhoneEnvironmentInspector.pickBestRechargeApp("Jio", installed)?.first)
+        // Falls back cleanly to any installed telecom hub if exact carrier app isn't present
+        assertEquals("com.jio.myjio", PhoneEnvironmentInspector.pickBestRechargeApp("BSNL", installed)?.first)
+
+        // Masked prompt context: ZERO raw Consumer IDs, skips dormant LIC & auto-debit health insurance!
+        val bills = listOf(
+            HouseholdBillProfile("1", "Home Electricity", BillCategory.ELECTRICITY, "WBSEDCL", "9876543210", billingCycle = BillingCycle.QUARTERLY, enabled = true),
+            HouseholdBillProfile("2", "Health Insurance", BillCategory.HEALTH_INSURANCE, "Auto", "POL999888", billingCycle = BillingCycle.AUTO_DEBIT, enabled = true, reminderOnly = true),
+            HouseholdBillProfile("3", "LIC Premium", BillCategory.LIC, "LIC", "LIC111222", billingCycle = BillingCycle.YEARLY, enabled = false, reminderOnly = true)
+        )
+        val env = PhoneEnvironmentSnapshot(
+            simCarrier = "Jio",
+            installedTrustedApps = installed,
+            bestRechargeApp = "com.jio.myjio" to "MyJio",
+            bestBbpsBillHub = "com.jio.myjio" to "MyJio"
+        )
+        val ctx = PhoneEnvironmentInspector.buildPromptContext(env, bills)
+        assertTrue(ctx.contains("SIM_CARRIER: Jio"))
+        assertTrue(ctx.contains("PREFERRED_RECHARGE_APP: MyJio"))
+        assertTrue(ctx.contains("QUARTERLY"))
+        assertTrue(ctx.contains("••••3210"))
+        assertTrue(!ctx.contains("9876543210"))
+        assertTrue(!ctx.contains("LIC Premium"))
+        assertTrue(!ctx.contains("Health Insurance"))
+        assertTrue(ctx.contains("NEVER guess or open Google Pay"))
+
+        // Household bill voice intents (English + Bengali)
+        assertEquals(OfflineCommand.BillOrServiceShortcut("AIRFIBER"), OfflineIntentMatcher.match("pay jio airfiber bill"))
+        assertEquals(OfflineCommand.BillOrServiceShortcut("AIRFIBER"), OfflineIntentMatcher.match("এয়ারফাইবার বিল"))
+        assertEquals(OfflineCommand.BillOrServiceShortcut("FASTAG"), OfflineIntentMatcher.match("fastag recharge"))
+        assertEquals(OfflineCommand.BillOrServiceShortcut("FASTAG"), OfflineIntentMatcher.match("ফাস্ট্যাগ রিচার্জ"))
+        assertEquals(OfflineCommand.BillOrServiceShortcut("ELECTRICITY"), OfflineIntentMatcher.match("wbsedcl bill"))
+        assertEquals(OfflineCommand.BillOrServiceShortcut("INCOME_TAX"), OfflineIntentMatcher.match("income tax reminder"))
+        assertEquals(OfflineCommand.BillOrServiceShortcut("LIC"), OfflineIntentMatcher.match("lic premium"))
+        assertTrue(AutopilotParser.looksLikeMultiStepGoal("recharge my phone 349"))
+        assertTrue(AutopilotParser.looksLikeMultiStepGoal("pay jio airfiber bill"))
     }
 }

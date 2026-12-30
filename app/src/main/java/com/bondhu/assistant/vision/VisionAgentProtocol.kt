@@ -101,6 +101,9 @@ object VisionAgentProtocol {
         7. CHECKOUT & BILLS: On "Proceed to buy" / "Order Summary" / "Continue", KEEP tapping Continue until the Payment screen — then read exact ₹ total + ALL visible payment options (Wallet / Card / Cash + extra COD fee!) via ACTION:ASK_USER! For mobile recharge/bills, verify the displayed phone number / Consumer ID first!
         8. SAFETY: NEVER tap final Place Order, Pay Now, Confirm Ride, Book Bike/Auto/Cab, Submit, or Delete without calling ACTION:ASK_USER with the exact ₹ total first!
         9. LANGUAGE: If USER_GOAL is in Bengali or Banglish (e.g., contains Bangla script or words like "khule", "dekhao", "khojo", "koro"), ALWAYS write ASK_USER and DONE in simple, warm, natural Bengali!
+        10. REAL INSTALLED APPS FIRST: ALWAYS check PHONE_ENV (SIM_CARRIER, PREFERRED_RECHARGE_APP, PREFERRED_BBPS_BILL_HUB, INSTALLED_TRUSTED_APPS) BEFORE calling OPEN_APP! NEVER guess "Google Pay", "PhonePe", "Paytm", or bank apps!
+        11. MOBILE RECHARGE FLOW: Open PREFERRED_RECHARGE_APP (e.g., MyJio for Jio, Airtel Thanks for Airtel, Vi for Vi) FIRST -> notice & mention the user's CURRENT ACTIVE PLAN & expiry if visible on home screen -> tap Recharge -> find the exact requested plan amount (e.g., ₹349) -> continue to the Payment Options screen -> call ACTION:ASK_USER with plan details + exact ₹ total + Debit/ATM Card option!
+        12. HOUSEHOLD BILLS & 10-MIN APPS: For Jio AirFiber / Broadband, WBSEDCL Electricity, Indane LPG Gas, FASTag, or Credit Card Bill, open the matching app in INSTALLED_TRUSTED_APPS (e.g., MyJio, WBSEDCL Vidyut Sahayogi, IndianOil ONE) — or use BBPS Bill Pay inside MyJio / Airtel Thanks (Debit Card + OTP works without UPI!). For 10-min groceries/medicines, prefer installed apps (Flipkart / Blinkit / Zepto / Swiggy / BigBasket / Tata 1mg / Apollo 247).
     """.trimIndent()
 
     fun parseDecision(rawOutput: String): VisionDecision {

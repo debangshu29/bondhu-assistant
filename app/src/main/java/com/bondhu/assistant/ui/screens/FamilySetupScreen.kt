@@ -139,7 +139,7 @@ fun FamilySetupScreen(
     }
 
     var selectedTab by remember { mutableIntStateOf(0) }
-    val tabs = listOf("General", "Free AI", "Vault", "History", "Online Log")
+    val tabs = listOf("General", "Bills", "Free AI", "Vault", "History", "Online Log")
 
     Column(
         modifier = Modifier
@@ -185,10 +185,11 @@ fun FamilySetupScreen(
         ) {
             when (selectedTab) {
                 0 -> GeneralSettingsTab(activity, engine, onSettingsChanged)
-                1 -> FreeAiTab(engine)
-                2 -> OfflineVaultTab(engine)
-                3 -> ActivityHistoryTab(engine)
-                4 -> OnlineAuditTab(engine)
+                1 -> HouseholdBillsTab(engine)
+                2 -> FreeAiTab(engine)
+                3 -> OfflineVaultTab(engine)
+                4 -> ActivityHistoryTab(engine)
+                5 -> OnlineAuditTab(engine)
             }
             Spacer(modifier = Modifier.height(24.dp))
         }

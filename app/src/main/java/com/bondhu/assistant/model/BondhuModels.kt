@@ -198,6 +198,61 @@ data class VaultCard(
     val cvv: String
 )
 
+enum class BillCategory(val id: String, val displayName: String, val defaultCycle: BillingCycle, val defaultReminderOnly: Boolean = false) {
+    MOBILE_PREPAID("MOBILE_PREPAID", "Mobile Prepaid", BillingCycle.MONTHLY),
+    BROADBAND_AIRFIBER("BROADBAND_AIRFIBER", "Jio AirFiber / Broadband", BillingCycle.MONTHLY),
+    ELECTRICITY("ELECTRICITY", "Electricity (WBSEDCL / CESC)", BillingCycle.MONTHLY),
+    GAS_LPG("GAS_LPG", "LPG Gas Cylinder", BillingCycle.AS_NEEDED),
+    CREDIT_CARD_BILL("CREDIT_CARD_BILL", "Credit Card Bill", BillingCycle.MONTHLY),
+    FASTAG("FASTAG", "FASTag Recharge", BillingCycle.AS_NEEDED),
+    GROCERY_MEDICINE("GROCERY_MEDICINE", "10-Min Groceries / Medicine", BillingCycle.AS_NEEDED),
+    HEALTH_INSURANCE("HEALTH_INSURANCE", "Health Insurance (Auto-debit)", BillingCycle.AUTO_DEBIT, defaultReminderOnly = true),
+    LIC("LIC", "LIC Premium (Optional)", BillingCycle.YEARLY, defaultReminderOnly = true),
+    INCOME_TAX("INCOME_TAX", "Income Tax (Yearly ITR)", BillingCycle.YEARLY, defaultReminderOnly = true);
+
+    companion object {
+        fun fromId(id: String?): BillCategory =
+            entries.firstOrNull { it.id.equals(id, ignoreCase = true) } ?: MOBILE_PREPAID
+    }
+}
+
+enum class BillingCycle(val id: String, val label: String) {
+    MONTHLY("MONTHLY", "Monthly"),
+    QUARTERLY("QUARTERLY", "Quarterly"),
+    YEARLY("YEARLY", "Yearly"),
+    AS_NEEDED("AS_NEEDED", "As Needed"),
+    AUTO_DEBIT("AUTO_DEBIT", "Auto-debit (Info)");
+
+    companion object {
+        fun fromId(id: String?): BillingCycle =
+            entries.firstOrNull { it.id.equals(id, ignoreCase = true) } ?: MONTHLY
+    }
+}
+
+/**
+ * Dynamic, encrypted household bill profile (strictly offline on device).
+ * Only masked last-4 of consumerId and nickname/provider/cycle ever leave the phone for AI context!
+ */
+data class HouseholdBillProfile(
+    val id: String,
+    val nickname: String,
+    val category: BillCategory,
+    val provider: String = "",
+    val consumerId: String = "",
+    val registeredPhone: String = "",
+    val billingCycle: BillingCycle = category.defaultCycle,
+    val typicalAmountRs: Int? = null,
+    val dueDay: Int? = null,          // 1..28
+    val dueMonth: Int? = null,        // 1..12 (for yearly Income Tax / LIC)
+    val enabled: Boolean = true,
+    val reminderOnly: Boolean = category.defaultReminderOnly
+) {
+    fun maskedConsumerSummary(): String {
+        val clean = consumerId.trim()
+        return if (clean.length > 4) "••••${clean.takeLast(4)}" else if (clean.isNotEmpty()) "saved" else "not set"
+    }
+}
+
 data class PendingConfirmation(
     val promptText: String,
     val onYesAction: String, // CALL_EMERGENCY_NEXT, DIAL_CONTACT, WA_SEND, WA_CALL, SUBMIT_OTP

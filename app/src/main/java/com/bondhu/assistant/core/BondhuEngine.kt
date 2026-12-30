@@ -715,9 +715,14 @@ class BondhuEngine(private val appContext: Context) {
                     "\nWARNING: Screen did NOT change after last 2 actions! Do NOT repeat that step — try a different mark, TAP_XY, category, BACK, SCROLL, or ASK_USER!\n"
                 } else ""
 
+                // v2.1.0: Local SIM carrier + installed official apps + masked household bills (zero secrets!)
+                val envSnapshot = PhoneEnvironmentInspector.inspect(appContext)
+                val envContext = PhoneEnvironmentInspector.buildPromptContext(envSnapshot, vaultStore.loadHouseholdBills())
+
                 val stateText = buildString {
                     append("USER_GOAL: $autopilotGoal\n")
                     append("CURRENT_APP: $curPkg\n")
+                    append("PHONE_ENV:\n$envContext\n")
                     append("PREVIOUS_PLAN: $autopilotChecklist\n")
                     append("LAST_ACTION: $lastActionDesc\n")
                     if (autopilotHistory.isNotEmpty()) {
@@ -1039,20 +1044,43 @@ class BondhuEngine(private val appContext: Context) {
     }
 
     private fun handleBillOrServiceShortcut(category: String) {
+        val env = PhoneEnvironmentInspector.inspect(appContext)
+        if (category == "INCOME_TAX") {
+            val bill = vaultStore.loadHouseholdBills().firstOrNull { it.category == com.bondhu.assistant.model.BillCategory.INCOME_TAX }
+            val dueText = if (bill?.dueMonth != null && bill.dueDay != null) {
+                "Reminder set for ${bill.dueDay}/${bill.dueMonth} every year."
+            } else {
+                "You can set the yearly Income Tax reminder inside Family Setup → Bills."
+            }
+            respond("Income Tax is a yearly reminder (incometax.gov.in). $dueText")
+            return
+        }
         if (category == "CREDIT_CARD_BILL") {
-            respond("ক্রেডিট কার্ড বিল দেওয়ার জন্য ব্যাংকের অফিসিয়াল অ্যাপ খুলুন (দরকার হলে আগে 'Banking mode' বলুন)।")
+            val bbpsHub = env.bestBbpsBillHub
+            if (bbpsHub != null) {
+                logsStore.logActivity("Opened BBPS hub ${bbpsHub.second} for Credit Card Bill", "PAYMENT")
+                respond(PhoneActions.openAppByPackage(appContext, bbpsHub.first, bbpsHub.second) + " Go to Bill Pay (BBPS) → Credit Card Bill to pay with Debit Card + OTP (or use your card issuer's official portal).")
+            } else {
+                respond("For Credit Card bills, use your card issuer's official Quick-Pay / BillDesk portal or BBPS inside MyJio/Airtel Thanks (RuPay/Debit Card + OTP). For bank apps, say 'Banking mode' first.")
+            }
+            return
+        }
+        if (category == "RECHARGE" && env.bestRechargeApp != null) {
+            val (pkg, label) = env.bestRechargeApp
+            logsStore.logActivity("Opened SIM-matched recharge app: $label (${env.simCarrier})", "PAYMENT")
+            respond(PhoneActions.openAppByPackage(appContext, pkg, label) + " (Detected SIM: ${env.simCarrier}.) Check your active plan, pick your recharge plan, and say 'Check fees' or 'Pay with card' at checkout.")
             return
         }
         val candidates = OfficialSourceWhitelist.CATEGORY_APP_CANDIDATES[category].orEmpty()
         val installed = candidates.firstOrNull { (pkg, _) ->
             appContext.packageManager.getLaunchIntentForPackage(pkg) != null
-        }
+        } ?: env.bestBbpsBillHub
         if (installed != null) {
             logsStore.logActivity("Opened official $category app: ${installed.second}", "PAYMENT")
-            respond(PhoneActions.openAppByPackage(appContext, installed.first, installed.second) + " পেমেন্ট পেজে এলে বলুন 'Check fees' বা 'Pay with card'।")
+            respond(PhoneActions.openAppByPackage(appContext, installed.first, installed.second) + " When you reach the payment page, say 'Check fees' or 'Pay with card'.")
         } else {
-            val suggestions = candidates.joinToString(" / ") { it.second }
-            respond("অফিসিয়াল অ্যাপটি ফোনে খুঁজে পাইনি। দয়া করে অফিসিয়াল $suggestions অ্যাপ ইনস্টল করে রাখুন (নিরাপত্তার জন্য অচেনা লিংক ব্যবহার করি না)।")
+            val suggestions = candidates.joinToString(" / ") { it.second }.ifBlank { "MyJio / official provider app" }
+            respond("Could not find an official app for $category. Please install $suggestions (for safety I never use unknown payment links).")
         }
     }
 

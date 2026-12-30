@@ -32,7 +32,8 @@ object AutopilotParser {
         "add to cart", "add to bag", "go to cart", "open cart", "proceed to buy", "proceed to checkout",
         "place order", "billing amount", "payment options", "payment option", "bill amount", "total amount",
         "book a ride", "book ride", "ride to", "ride till", "cab to", "auto to", "bike to",
-        "recharge my phone", "recharge phone", "select the plan", "pick a plan",
+        "recharge my phone", "recharge phone", "select the plan", "pick a plan", "active plan", "current plan",
+        "airfiber", "air fiber", "jiofiber", "broadband", "fastag", "wbsedcl", "myjio", "flipkart minutes",
         "pick the", "choose the", "select the", "cheapest ", "lowest ",
         "keep going", "continue to", "next page",
 

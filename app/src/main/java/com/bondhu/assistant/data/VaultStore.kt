@@ -3,7 +3,10 @@ package com.bondhu.assistant.data
 import android.content.Context
 import com.bondhu.assistant.model.AiProviderConfig
 import com.bondhu.assistant.model.AiProviderType
+import com.bondhu.assistant.model.BillCategory
+import com.bondhu.assistant.model.BillingCycle
 import com.bondhu.assistant.model.EmergencyContact
+import com.bondhu.assistant.model.HouseholdBillProfile
 import com.bondhu.assistant.model.VaultCard
 import com.bondhu.assistant.model.VaultEntry
 import com.bondhu.assistant.security.CryptoVault
@@ -285,6 +288,75 @@ class VaultStore(context: Context) {
         prefs.edit().putString(KEY_CARDS, CryptoVault.encrypt(arr.toString())).apply()
     }
 
+    // ----- Household Bills & Recurring Services (encrypted offline; LIC kept optional/dormant by default) -----
+    fun loadHouseholdBills(): List<HouseholdBillProfile> {
+        val enc = prefs.getString(KEY_HOUSEHOLD_BILLS, "") ?: ""
+        val decoded = if (enc.isNotBlank()) CryptoVault.decrypt(enc) else ""
+        if (decoded.isBlank()) return defaultHouseholdBillTemplates()
+        return try {
+            val arr = JSONArray(decoded)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val o = arr.getJSONObject(i)
+                    val cat = BillCategory.fromId(o.optString("category"))
+                    add(
+                        HouseholdBillProfile(
+                            id = o.getString("id"),
+                            nickname = o.optString("nickname", cat.displayName),
+                            category = cat,
+                            provider = o.optString("provider", ""),
+                            consumerId = o.optString("consumerId", ""),
+                            registeredPhone = o.optString("registeredPhone", ""),
+                            billingCycle = BillingCycle.fromId(o.optString("billingCycle", cat.defaultCycle.id)),
+                            typicalAmountRs = o.optInt("typicalAmountRs", 0).takeIf { it > 0 },
+                            dueDay = o.optInt("dueDay", 0).takeIf { it in 1..28 },
+                            dueMonth = o.optInt("dueMonth", 0).takeIf { it in 1..12 },
+                            enabled = o.optBoolean("enabled", true),
+                            reminderOnly = o.optBoolean("reminderOnly", cat.defaultReminderOnly)
+                        )
+                    )
+                }
+            }
+        } catch (_: Exception) {
+            defaultHouseholdBillTemplates()
+        }
+    }
+
+    fun saveHouseholdBills(list: List<HouseholdBillProfile>) {
+        val arr = JSONArray()
+        list.forEach { b ->
+            arr.put(JSONObject().apply {
+                put("id", b.id)
+                put("nickname", b.nickname.trim())
+                put("category", b.category.id)
+                put("provider", b.provider.trim())
+                put("consumerId", b.consumerId.trim())
+                put("registeredPhone", b.registeredPhone.trim())
+                put("billingCycle", b.billingCycle.id)
+                put("typicalAmountRs", b.typicalAmountRs ?: 0)
+                put("dueDay", b.dueDay ?: 0)
+                put("dueMonth", b.dueMonth ?: 0)
+                put("enabled", b.enabled)
+                put("reminderOnly", b.reminderOnly)
+            })
+        }
+        prefs.edit().putString(KEY_HOUSEHOLD_BILLS, CryptoVault.encrypt(arr.toString())).apply()
+    }
+
+    private fun defaultHouseholdBillTemplates(): List<HouseholdBillProfile> = listOf(
+        HouseholdBillProfile("tpl_mobile", "Mobile Prepaid", BillCategory.MOBILE_PREPAID, provider = "Jio", billingCycle = BillingCycle.MONTHLY, enabled = true),
+        HouseholdBillProfile("tpl_airfiber", "Jio AirFiber", BillCategory.BROADBAND_AIRFIBER, provider = "Jio AirFiber (MyJio)", billingCycle = BillingCycle.MONTHLY, enabled = true),
+        HouseholdBillProfile("tpl_elec", "Home Electricity", BillCategory.ELECTRICITY, provider = "WBSEDCL", billingCycle = BillingCycle.MONTHLY, enabled = true),
+        HouseholdBillProfile("tpl_gas", "Indane LPG Gas", BillCategory.GAS_LPG, provider = "IndianOil ONE", billingCycle = BillingCycle.AS_NEEDED, enabled = true),
+        HouseholdBillProfile("tpl_cc", "Credit Card Bill", BillCategory.CREDIT_CARD_BILL, provider = "Issuer Portal / BBPS", billingCycle = BillingCycle.MONTHLY, enabled = true),
+        HouseholdBillProfile("tpl_fastag", "FASTag Recharge", BillCategory.FASTAG, provider = "BBPS / MyJio", billingCycle = BillingCycle.AS_NEEDED, enabled = true),
+        HouseholdBillProfile("tpl_grocery", "Groceries & Medicines", BillCategory.GROCERY_MEDICINE, provider = "Flipkart Minutes / Blinkit / Zepto", billingCycle = BillingCycle.AS_NEEDED, enabled = true),
+        HouseholdBillProfile("tpl_health_ins", "Health Insurance", BillCategory.HEALTH_INSURANCE, provider = "Auto-debit monthly", billingCycle = BillingCycle.AUTO_DEBIT, enabled = true, reminderOnly = true),
+        HouseholdBillProfile("tpl_itr", "Income Tax (ITR)", BillCategory.INCOME_TAX, provider = "Yearly Filing Reminder", billingCycle = BillingCycle.YEARLY, dueDay = 15, dueMonth = 7, enabled = true, reminderOnly = true),
+        // Kept dormant in backend so it's ready later when needed (zero clutter today!)
+        HouseholdBillProfile("tpl_lic", "LIC Premium", BillCategory.LIC, provider = "LIC Digital", billingCycle = BillingCycle.YEARLY, enabled = false, reminderOnly = true)
+    )
+
     companion object {
         private const val KEY_PIN_SALT = "pin_salt"
         private const val KEY_PIN_HASH = "pin_hash"
@@ -292,5 +364,6 @@ class VaultStore(context: Context) {
         private const val KEY_PROVIDERS = "ai_providers"
         private const val KEY_EMERGENCY_LIST = "emergency_contacts_v1"
         private const val KEY_CARDS = "vault_cards_v1"
+        private const val KEY_HOUSEHOLD_BILLS = "household_bills_v1"
     }
 }

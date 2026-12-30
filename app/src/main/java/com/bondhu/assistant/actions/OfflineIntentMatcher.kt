@@ -96,14 +96,26 @@ object OfflineIntentMatcher {
         if (hasAny(t, "book gas", "gas cylinder", "order gas", "indane gas", "hp gas", "bharatgas", "গ্যাস বুক", "সিলিন্ডার")) {
             return OfflineCommand.BillOrServiceShortcut("GAS")
         }
-        if (hasAny(t, "electricity bill", "electric bill", "power bill", "cesc bill", "wbsedcl", "ইলেকট্রিসিটি বিল", "কারেন্ট বিল", "বিদ্যুৎ বিল")) {
+        if (hasAny(t, "electricity bill", "electric bill", "power bill", "cesc bill", "wbsedcl", "vidyut sahayogi", "ইলেকট্রিসিটি বিল", "কারেন্ট বিল", "বিদ্যুৎ বিল")) {
             return OfflineCommand.BillOrServiceShortcut("ELECTRICITY")
         }
-        if (hasAny(t, "mobile recharge", "phone recharge", "recharge mobile", "মোবাইল রিচার্জ", "রিচার্জ")) {
+        if (hasAny(t, "airfiber", "air fiber", "jio fiber", "jiofiber", "broadband bill", "wifi bill", "এয়ারফাইবার", "এয়ারফাইবার", "এয়ার ফাইবার", "এয়ার ফাইবার", "ফাইবার বিল", "ওয়াইফাই বিল", "ওয়াইফাই বিল", "ব্রডব্যান্ড")) {
+            return OfflineCommand.BillOrServiceShortcut("AIRFIBER")
+        }
+        if (hasAny(t, "fastag", "fast tag", "toll recharge", "ফাস্ট্যাগ", "ফাস্ট ট্যাগ")) {
+            return OfflineCommand.BillOrServiceShortcut("FASTAG")
+        }
+        if (hasAny(t, "mobile recharge", "phone recharge", "recharge mobile", "prepaid recharge", "recharge my phone", "মোবাইল রিচার্জ", "ফোন রিচার্জ", "ফোনে রিচার্জ", "রিচার্জ")) {
             return OfflineCommand.BillOrServiceShortcut("RECHARGE")
         }
         if (hasAny(t, "credit card bill", "pay credit card", "ক্রেডিট কার্ড বিল")) {
             return OfflineCommand.BillOrServiceShortcut("CREDIT_CARD_BILL")
+        }
+        if (hasAny(t, "lic premium", "lic bill", "pay lic", "এলআইসি")) {
+            return OfflineCommand.BillOrServiceShortcut("LIC")
+        }
+        if (hasAny(t, "income tax", "itr reminder", "tax filing", "ইনকাম ট্যাক্স", "আইটিআর")) {
+            return OfflineCommand.BillOrServiceShortcut("INCOME_TAX")
         }
         if (hasAny(t, "book cab", "book a cab", "book uber", "book ola", "book auto", "ক্যাব বুক", "গাড়ি ডাকো")) {
             return OfflineCommand.BillOrServiceShortcut("CAB")
