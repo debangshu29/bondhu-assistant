@@ -135,6 +135,7 @@ object VisionAgentProtocol {
         - RECHARGE & BILLS: For recharge, open PREFERRED_RECHARGE_APP (e.g. MyJio), note active plan/expiry, inspect options (Value/Popular/True 5G), and pause at Payment Options. For AirFiber/WBSEDCL/Indane/FASTag/Card Bill use matching installed app or MyJio BBPS (Debit Card+OTP).
         - SEARCH IN ENGLISH & WAIT: Always type English queries into Indian apps ("sugar" not "চিনি", "atta", "chicken shawarma", "cake"). Use WAIT (2-3s) on splash/skeleton loading screens — never tap 500,500!
         - POPUPS & EXACT MATCH: Dismiss popups/ads/Skip first. Never pick a wrong model (iPhone 18 Pro != iPhone 16). Broad items ("cake", "pizza", "shawarma" without brand/flavour/size) -> search first, then ASK_USER with 2-3 real options!
+        - REQUIRED FIELDS PER ACTION: OPEN_APP -> fill "app_name". TAP_MARK -> fill "mark" (>0) + "reason". TYPE_SEARCH/TYPE -> fill "mark" + "text". SCROLL -> fill "direction". WAIT -> fill "seconds" (1-4). ASK_USER/DONE -> fill "message". REFUSE -> fill "reason".
         - DEEP COMPARE & COUPONS: Apply Sort/Filter first, scroll 2-4 screens, save candidates in "note", check Cart/View Coupons for real final price; for cross-app comparisons check 2-4 installed apps in NOTEBOOK then present winners via ASK_USER.
         - NO LOOPS & MEMORY: Read CONVERSATION_MEMORY, RECENT_CANDIDATES_REMEMBERED, LAST_ACTION, and RECENT_STEPS carefully to resolve "it", "that", "second one", "same item", or "check another app"! After user says Yes/হ্যাঁ, ACT immediately (never repeat the same question!). If user asks to see more options, scroll/search broader. Follow USER_LANGUAGE_PREF ("en" -> English; otherwise warm simple Bengali). Pure general questions -> answer directly via DONE.
     """.trimIndent()
@@ -167,32 +168,51 @@ object VisionAgentProtocol {
                 val note = if (noteRaw.equals("NONE", ignoreCase = true) || noteRaw == "-") "" else noteRaw.take(200)
                 val cmd = obj.optString("action", "").trim().uppercase()
                 val action = when (cmd) {
-                    "OPEN_APP" -> obj.optString("app_name", "").trim().takeIf { it.isNotBlank() }
-                        ?.let { VisionAction.OpenApp(it) } ?: VisionAction.RetryParse(trimmed.take(80))
+                    "OPEN_APP" -> {
+                        val app = obj.optString("app_name", "").trim()
+                            .ifBlank { obj.optString("text", "").trim() }
+                            .ifBlank { obj.optString("reason", "").trim() }
+                        if (app.isNotBlank()) VisionAction.OpenApp(app) else VisionAction.RetryParse("OPEN_APP missing app_name: ${trimmed.take(70)}")
+                    }
                     "TAP_MARK" -> obj.optInt("mark", 0).takeIf { it > 0 }
                         ?.let { VisionAction.TapMark(it, obj.optString("reason", "button").ifBlank { "button" }) }
-                        ?: VisionAction.RetryParse(trimmed.take(80))
+                        ?: VisionAction.RetryParse("TAP_MARK missing mark: ${trimmed.take(70)}")
                     "TAP_XY" -> VisionAction.TapXY(
                         obj.optInt("x", 0).coerceIn(0, 1000),
                         obj.optInt("y", 0).coerceIn(0, 1000),
                         obj.optString("reason", "icon").ifBlank { "icon" }
                     )
-                    "TYPE_SEARCH" -> obj.optString("text", "").trim().takeIf { it.isNotBlank() }
-                        ?.let { VisionAction.TypeMark(obj.optInt("mark", 0), it, submit = true) }
-                        ?: VisionAction.RetryParse(trimmed.take(80))
-                    "TYPE" -> obj.optString("text", "").trim().takeIf { it.isNotBlank() }
-                        ?.let { VisionAction.TypeMark(obj.optInt("mark", 0), it, submit = false) }
-                        ?: VisionAction.RetryParse(trimmed.take(80))
+                    "TYPE_SEARCH" -> {
+                        val txt = obj.optString("text", "").trim().ifBlank { obj.optString("message", "").trim() }
+                        if (txt.isNotBlank()) VisionAction.TypeMark(obj.optInt("mark", 0), txt, submit = true)
+                        else VisionAction.RetryParse("TYPE_SEARCH missing text: ${trimmed.take(70)}")
+                    }
+                    "TYPE" -> {
+                        val txt = obj.optString("text", "").trim().ifBlank { obj.optString("message", "").trim() }
+                        if (txt.isNotBlank()) VisionAction.TypeMark(obj.optInt("mark", 0), txt, submit = false)
+                        else VisionAction.RetryParse("TYPE missing text: ${trimmed.take(70)}")
+                    }
                     "SCROLL" -> VisionAction.Scroll(obj.optString("direction", "down").trim().lowercase().ifBlank { "down" })
                     "WAIT" -> VisionAction.Wait(obj.optInt("seconds", 2).coerceIn(1, 4))
                     "BACK" -> VisionAction.Back
                     "HOME" -> VisionAction.Home
-                    "ASK_USER" -> obj.optString("message", "").trim().takeIf { it.length >= 3 }
-                        ?.let { VisionAction.AskUser(it) } ?: VisionAction.RetryParse(trimmed.take(80))
-                    "DONE" -> obj.optString("message", "").trim().takeIf { it.length >= 2 }
-                        ?.let { VisionAction.Done(it) } ?: VisionAction.RetryParse(trimmed.take(80))
+                    "ASK_USER" -> {
+                        val msg = obj.optString("message", "").trim()
+                            .ifBlank { obj.optString("text", "").trim() }
+                            .ifBlank { obj.optString("reason", "").trim() }
+                        if (msg.length >= 3) VisionAction.AskUser(msg)
+                        else VisionAction.RetryParse("ASK_USER missing message: ${trimmed.take(70)}")
+                    }
+                    "DONE" -> {
+                        val msg = obj.optString("message", "").trim()
+                            .ifBlank { obj.optString("text", "").trim() }
+                            .ifBlank { obj.optString("reason", "").trim() }
+                        if (msg.length >= 2) VisionAction.Done(msg)
+                        else VisionAction.RetryParse("DONE missing message: ${trimmed.take(70)}")
+                    }
                     "REFUSE" -> VisionAction.RefuseBoundary(
-                        obj.optString("reason", "").ifBlank { "Banking and UPI apps are outside my safety boundary." }
+                        obj.optString("reason", "").ifBlank { obj.optString("message", "") }
+                            .ifBlank { "Banking and UPI apps are outside my safety boundary." }
                     )
                     else -> VisionAction.RetryParse(trimmed.take(80))
                 }

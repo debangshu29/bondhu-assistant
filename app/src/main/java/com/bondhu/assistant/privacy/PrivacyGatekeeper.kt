@@ -70,7 +70,8 @@ object PrivacyGatekeeper {
 
     private val BLOCKED_PKG_KEYWORDS = listOf(
         "mobilebanking", "netbanking", "upiapp", "mpassbook", "supermoney",
-        "authenticator", "passwordmanager", "bitwarden", "lastpass", "1password", "digilocker"
+        "unionease", "unionbank", "vyom", "authenticator", "passwordmanager",
+        "bitwarden", "lastpass", "1password", "digilocker"
     )
 
     fun isBlockedPackage(packageName: String?): Boolean {

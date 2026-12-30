@@ -930,4 +930,51 @@ class OfflineIntentAndPhoneticTest {
         assertEquals("", mem.buildContextBlock(t0))
         assertTrue(VisionAgentProtocol.buildVisionSystemPrompt().contains("CONVERSATION_MEMORY"))
     }
+
+    @Test
+    fun v311JsonFieldFallbacksNoiseFilteringAndUnionEaseBlock() {
+        // Real gemini-flash-lite-latest quirk: putting ASK_USER/DONE text in "text" or "reason" instead of "message"!
+        val askInText = VisionAgentProtocol.parseDecision(
+            """{"reflection":"Found items","plan":"ask","action":"ASK_USER","text":"Under 150 I found two biryani options."}"""
+        )
+        assertEquals(VisionAction.AskUser("Under 150 I found two biryani options."), askInText.action)
+
+        val doneInReason = VisionAgentProtocol.parseDecision(
+            """{"reflection":"Finished","plan":"done","action":"DONE","reason":"Opened Ownly!"}"""
+        )
+        assertEquals(VisionAction.Done("Opened Ownly!"), doneInReason.action)
+
+        val openInText = VisionAgentProtocol.parseDecision(
+            """{"reflection":"Need app","plan":"open","action":"OPEN_APP","text":"Ownly"}"""
+        )
+        assertEquals(VisionAction.OpenApp("Ownly"), openInText.action)
+
+        // Truly missing TAP_MARK mark MUST still return RetryParse with diagnostic snippet
+        val badTap = VisionAgentProtocol.parseDecision("""{"reflection":"tap","plan":"p","action":"TAP_MARK","mark":0}""").action
+        assertTrue(badTap is VisionAction.RetryParse && badTap.rawPreview.contains("TAP_MARK"))
+
+        // Noise app filtering in PhoneEnvironmentInspector
+        val noisyEnv = PhoneEnvironmentSnapshot(
+            simCarrier = "Jio",
+            installedTrustedApps = listOf(
+                "com.ownly.customer" to "Ownly",
+                "com.application.zomato" to "Zomato",
+                "com.ea.simcity" to "SimCity",
+                "com.hp.print" to "HP Print Service Plugin",
+                "com.unionbank.app" to "Union ease"
+            ),
+            bestRechargeApp = null,
+            bestBbpsBillHub = null
+        )
+        val ctx = PhoneEnvironmentInspector.buildPromptContext(noisyEnv, emptyList())
+        assertTrue(ctx.contains("Ownly"))
+        assertTrue(ctx.contains("Zomato"))
+        assertTrue(!ctx.contains("SimCity"))
+        assertTrue(!ctx.contains("HP Print Service Plugin"))
+        assertTrue(!ctx.contains("Union ease"))
+
+        // Union ease / Vyom package keywords blocked
+        assertTrue(PrivacyGatekeeper.isBlockedPackage("com.infrasoft.uboi.unionease"))
+        assertTrue(PrivacyGatekeeper.isBlockedPackage("com.uboi.vyom"))
+    }
 }

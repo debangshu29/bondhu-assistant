@@ -339,18 +339,17 @@ class FreeAiRouter(
                     }
                     if (replyText != null) {
                         val trimmedReply = replyText.trim()
-                        val isJsonAction = trimmedReply.startsWith("{") && trimmedReply.contains("\"action\"")
-                        val hasValidAction = isJsonAction || trimmedReply.contains("ACTION:", ignoreCase = true) ||
-                            listOf("OPEN_APP|", "TAP_MARK|", "TAP_XY|", "TYPE_SEARCH|", "TYPE|", "SCROLL|", "WAIT|", "ASK_USER|", "DONE|", "REFUSE|")
-                                .any { trimmedReply.contains(it, ignoreCase = true) }
-                        if (!hasValidAction) {
+                        val parsedAction = com.bondhu.assistant.vision.VisionAgentProtocol.parseDecision(trimmedReply).action
+                        if (parsedAction is com.bondhu.assistant.vision.VisionAction.RetryParse) {
+                            // Incomplete / invalid JSON action (missing mark/message/text!) -> skip straight to NEXT model!
                             logsStore.logNetworkAudit(
                                 provider = "${cfg.type.displayName} Vision (Key #${kIdx + 1})",
                                 model = modelName,
-                                sanitizedPayload = "[TRUNCATED_NO_ACTION] ${trimmedReply.take(120)}",
+                                sanitizedPayload = "[BAD_ACTION] ${parsedAction.rawPreview.take(160)}",
                                 redactionCount = sanitized.redactionCount,
                                 status = "RETRY_MODEL"
                             )
+                            markCooldown(slotId, modelName, 60_000L) // brief 1-min cooldown so we try a stronger model right away
                             continue
                         }
                         usageTracker.recordChatCall(cfg.type.id)

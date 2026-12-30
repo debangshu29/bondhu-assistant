@@ -139,7 +139,18 @@ object PhoneEnvironmentInspector {
         if (env.bestBbpsBillHub != null) {
             append("PREFERRED_BBPS_BILL_HUB (Debit Card+OTP, no UPI needed): ${env.bestBbpsBillHub.second}\n")
         }
-        val appNames = env.installedTrustedApps.joinToString(", ") { it.second }
+        val ignoreLabels = listOf(
+            "print service", "enhance-x", "smartthings", "thinq", "simcity", "carrom", "tennis clash",
+            "play games", "smart tutor", "tips", "voice recorder", "clock", "notes", "note", "files",
+            "expert raw", "pinterest", "linkedin", "copilot", "claude", "chatgpt", "translate", "lens",
+            "wallet", "union ease", "calculator", "sheets", "excel", "word", "drive"
+        )
+        val appNames = env.installedTrustedApps
+            .map { it.second }
+            .filter { name -> ignoreLabels.none { name.lowercase().contains(it) } }
+            .distinct()
+            .take(32)
+            .joinToString(", ")
         append("INSTALLED_TRUSTED_APPS: ${appNames.ifBlank { "(none detected — check launcher)" }}\n")
         val activeBills = bills.filter { it.enabled && it.category != BillCategory.HEALTH_INSURANCE }
         if (activeBills.isNotEmpty()) {

@@ -889,7 +889,7 @@ class BondhuEngine(private val appContext: Context) {
                     }
                     is VisionAction.RetryParse -> {
                         parseRetries++
-                        logsStore.logActivity("S$stepNum: Retrying truncated AI output ($parseRetries/3)", "VISION")
+                        logsStore.logActivity("S$stepNum: Retrying AI ($parseRetries/3): ${act.rawPreview.take(90)}", "VISION")
                         if (parseRetries >= 3) {
                             autopilotWaitingForAnswer = true
                             _ui.update { it.copy(activeTaskSummary = "") }
