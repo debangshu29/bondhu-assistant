@@ -29,17 +29,32 @@ sealed class VisionAction {
 object VisionAgentProtocol {
 
     private val BANK_UPI_WORDS = listOf(
-        "phonepe", "google pay", "gpay", "paytm", "bhim", "supermoney", "super money",
+        // English & package-style names
+        "phonepe", "phone pe", "google pay", "gpay", "g pay", "paytm", "bhim", "supermoney", "super money",
         "yono", "sbi bank", "hdfc bank", "icici", "axis mobile", "kotak", "union ease",
         "union bank", "jupiter bank", "cred pay", "mobikwik", "freecharge", "bank app",
-        "my bank", "upi app"
+        "my bank", "upi app", "upi",
+        // Bengali (বাংলা) banking & UPI names
+        "ফোনপে", "ফোন পে", "গুগল পে", "জিপে", "জি পে", "পেটিএম", "ভীম", "সুপারমানি", "সুপার মানি",
+        "ইয়োনো", "এসবিআই", "এইচডিএফসি", "আইসিআইসিআই", "অ্যাক্সিস", "কোটাক", "ইউনিয়ন ব্যাংক", "ইউনিয়ন ইজ",
+        "জুপিটার", "মোবিকুইক", "ফ্রিচার্জ", "ব্যাংক অ্যাপ", "আমার ব্যাংক", "ব্যাংক অ্যাকাউন্ট", "ইউপিআই"
+    )
+
+    private val BANK_ACTION_VERBS = listOf(
+        "open", "launch", "go to", "use", "pay via", "pay using", "send money", "check balance",
+        "খোল", "খোলো", "খুলো", "খুলে", "খুলতে", "ওপেন", "চালাও", "চালা", "ব্যবহার",
+        "গিয়ে", "যাও", "টাকা পাঠাও", "পেমেন্ট", "পে করো", "ব্যালেন্স", "চেক",
+        "kholo", "khule", "chalao", "giye", "jao", "taka pathao", "pay koro", "balance"
     )
 
     /** Hard boundary rule agreed with the user: Banking & UPI apps are ALWAYS declined! */
     fun isBankOrUpiRequest(text: String): Boolean {
         val low = text.trim().lowercase()
-        val wantsOpenOrUse = listOf("open", "launch", "go to", "use", "pay via", "pay using", "send money", "खোল", "খোলো", "চালাও")
-            .any { low.contains(it) }
+        // Explicit P2P transfer in Bengali/Banglish/English is always blocked
+        if (listOf("send money to", "টাকা পাঠাও", "taka pathao", "upi transfer").any { low.contains(it) }) {
+            return true
+        }
+        val wantsOpenOrUse = BANK_ACTION_VERBS.any { low.contains(it) }
         return wantsOpenOrUse && BANK_UPI_WORDS.any { low.contains(it) }
     }
 
@@ -85,6 +100,7 @@ object VisionAgentProtocol {
         6. CHEAPEST / RATING: Use visible Sort/Filter (Price Low to High, 4.0+) first, OR visually compare real ₹ prices and star ratings across visible cards before tapping!
         7. CHECKOUT & BILLS: On "Proceed to buy" / "Order Summary" / "Continue", KEEP tapping Continue until the Payment screen — then read exact ₹ total + ALL visible payment options (Wallet / Card / Cash + extra COD fee!) via ACTION:ASK_USER! For mobile recharge/bills, verify the displayed phone number / Consumer ID first!
         8. SAFETY: NEVER tap final Place Order, Pay Now, Confirm Ride, Book Bike/Auto/Cab, Submit, or Delete without calling ACTION:ASK_USER with the exact ₹ total first!
+        9. LANGUAGE: If USER_GOAL is in Bengali or Banglish (e.g., contains Bangla script or words like "khule", "dekhao", "khojo", "koro"), ALWAYS write ASK_USER and DONE in simple, warm, natural Bengali!
     """.trimIndent()
 
     fun parseDecision(rawOutput: String): VisionDecision {

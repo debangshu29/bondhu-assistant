@@ -24,14 +24,35 @@ sealed class AutopilotStep {
 object AutopilotParser {
 
     private val MULTI_STEP_CUES = listOf(
+        // English multi-step phrases
         "and search", "and find", "and look", "and pick", "and select", "and choose",
         "and add", "and order", "and book", "and tell", "and continue", "and check", "and type",
+        "and show", "and buy", "and get", "and open", "and see", "and compare", "and pay",
         "cheapest", "lowest price", "best rated", "above 4", "4+", "4 star", "four star", "rated",
-        "add to cart", "proceed to buy", "proceed to checkout", "place order",
-        "billing amount", "payment options", "bill amount", "total amount",
+        "add to cart", "add to bag", "go to cart", "open cart", "proceed to buy", "proceed to checkout",
+        "place order", "billing amount", "payment options", "payment option", "bill amount", "total amount",
         "book a ride", "book ride", "ride to", "ride till", "cab to", "auto to", "bike to",
         "recharge my phone", "recharge phone", "select the plan", "pick a plan",
-        "pick the", "choose the", "select the", "cheapest ", "সস্তা", "কার্টে", "বুক", "রাইড", "রিচার্জ"
+        "pick the", "choose the", "select the", "cheapest ", "lowest ",
+        "keep going", "continue to", "next page",
+
+        // Bengali (বাংলা) multi-step phrases — food, shopping, groceries, cabs, bills, cart, compare!
+        "সস্তা", "কম দাম", "কম দামের", "সবচেয়ে কম", "ভালো রেটিং", "ভালো রিভিউ", "চার স্টার", "৪ স্টার", "৪+",
+        "কার্টে", "কার্ট", "ব্যাগে", "অর্ডার", "অর্ডার করো", "অর্ডার দাও", "কিনে দাও", "কিনতে", "কিনব", "কিনো",
+        "খুঁজে দাও", "খুঁজে", "খোঁজো", "খোজো", "খুঁজো", "দেখাও", "দেখিয়ে দাও", "দেখে বলো", "দেখে দাও", "সার্চ করো", "সার্চ",
+        "যোগ করো", "অ্যাড করো", "অ্যাড", "বেছে দাও", "বেছে নাও", "সিলেক্ট", "পছন্দ করো",
+        "বুক", "বুক করো", "বুকিং", "রাইড", "ক্যাব", "অটো", "বাইক", "গাড়ি ডাকো", "ট্যাক্সি", "ভাড়া",
+        "রিচার্জ", "প্ল্যান দেখাও", "প্ল্যান", "বিল কত", "বিল দাও", "বিল দেখো", "মোট দাম", "মোট টাকা", "টোটাল",
+        "পেমেন্ট অপশন", "কীভাবে পেমেন্ট", "পেমেন্ট পেজ", "চেকআউট", "চালিয়ে যাও", "এগিয়ে যাও", "পরের পেজ", "কন্টিনিউ",
+        "আনো", "আনিয়ে দাও", "ডেলিভারি", "নিয়ে এসো", "কী কী অপশন", "কোনটা ভালো", "দাম কত", "দাম দেখো", "দাম বলো",
+
+        // Banglish (romanized Bengali) multi-step phrases
+        "shosta", "sosta", "kom dam", "kom damer", "sobcheye kom", "bhalo rating",
+        "khule", "giye", "khuje", "khojo", "khuja", "dekhao", "dekhe bolo", "kine dao", "kino",
+        "cart e", "carte", "add koro", "jog koro", "beche nao", "select koro", "order koro", "order dao",
+        "book koro", "auto dako", "cab dako", "bike book", "gari dako", "bhara koto", "bill koto", "bill dao",
+        "mot dam", "mot taka", "chaliye jao", "egiye jao", "porer page", "continue koro",
+        "dam koto", "dam dekho", "dam bolo", "ano", "aniye dao", "plan dekhao"
     )
 
     val RISKY_TAP_WORDS = listOf(
@@ -41,9 +62,26 @@ object AutopilotParser {
         "send money", "submit", "confirm & pay"
     )
 
+    // Natural Bengali / Banglish compound structure: "<app/place> খুলে/গিয়ে/থেকে ... <action>"
+    private val BENGALI_COMPOUND_OPEN = Regex(
+        """(?:খুলে|ওপেন\s*করে|গিয়ে|থেকে|ভেতরে|khule|open\s*kore|giye|theke|bhetore|moddhe)""",
+        RegexOption.IGNORE_CASE
+    )
+    private val BENGALI_COMPOUND_ACTION = Regex(
+        """(?:খোঁজো|খুঁজো|খোজো|খুঁজে|দেখাও|দেখো|দেখে|দেখ|অর্ডার|কিন|আন|দাও|বলো|জানাও|যোগ|অ্যাড|বেছে|সিলেক্ট|বুক|রাইড|ডাকো|পাঠা|রিচার্জ|পেমেন্ট|বিল|কার্ট|সার্চ|তুলো|চালিয়ে|কন্টিনিউ|এগিয়ে|পছন্দ|যাচাই|যাব|যাই|যেতে|দেখি|search|find|show|order|buy|add|book|pick|choose|select|check|pay|continue|go|ride|khojo|khuje|dekhao|dekho|dekhe|kine|kino|ano|dao|bolo|janao|bbook|dako|pathao)""",
+        RegexOption.IGNORE_CASE
+    )
+
     fun looksLikeMultiStepGoal(rawText: String): Boolean {
         val low = rawText.trim().lowercase()
-        return MULTI_STEP_CUES.any { low.contains(it) }
+        if (low.length < 4) return false
+        if (MULTI_STEP_CUES.any { low.contains(it) }) return true
+        // Compound Bengali/Banglish request ("জোমাটো খুলে বিরিয়ানি দেখাও", "ব্লিঙ্কিট থেকে দুধ আনো", "র‍্যাপিডো খুলে টিটাগড় যাব")
+        val words = low.split(Regex("\\s+")).filter { it.isNotBlank() }
+        if (words.size >= 3 && BENGALI_COMPOUND_OPEN.containsMatchIn(low) && BENGALI_COMPOUND_ACTION.containsMatchIn(low)) {
+            return true
+        }
+        return false
     }
 
     fun isRiskyButtonLabel(label: String): Boolean {

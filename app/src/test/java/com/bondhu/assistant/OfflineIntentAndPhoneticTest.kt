@@ -568,4 +568,44 @@ class OfflineIntentAndPhoneticTest {
         )
         assertEquals(null, searchBox)
     }
+
+    @Test
+    fun v201BengaliAndBanglishVisionTriggersAndBoundaries() {
+        // Pure Bengali multi-step Vision Agent goals (must trigger even WITHOUT ML Kit!)
+        assertTrue(AutopilotParser.looksLikeMultiStepGoal("জোমাটো খুলে বিরিয়ানি দেখাও"))
+        assertTrue(AutopilotParser.looksLikeMultiStepGoal("জোমাটো থেকে সবচেয়ে কম দামের চিকেন বিরিয়ানি খোঁজো"))
+        assertTrue(AutopilotParser.looksLikeMultiStepGoal("অ্যামাজনে গিয়ে ল্যাপটপ দেখো"))
+        assertTrue(AutopilotParser.looksLikeMultiStepGoal("ফ্লিপকার্ট খুলে আইফোন খুঁজে কার্টে দাও"))
+        assertTrue(AutopilotParser.looksLikeMultiStepGoal("র‍্যাপিডো খুলে টিটাগড় স্টেশনে যাব"))
+        assertTrue(AutopilotParser.looksLikeMultiStepGoal("কার্টে গিয়ে মোট দাম আর পেমেন্ট অপশন বলো"))
+        assertTrue(AutopilotParser.looksLikeMultiStepGoal("আমার ফোন রিচার্জ করে প্ল্যান দেখাও"))
+        assertTrue(AutopilotParser.looksLikeMultiStepGoal("ব্লিঙ্কিট থেকে দুধ আনো"))
+        assertTrue(AutopilotParser.looksLikeMultiStepGoal("সুইগি ওপেন করে ভালো রেটিং ওয়ালা খাবার দেখাও"))
+
+        // Banglish multi-step Vision Agent goals
+        assertTrue(AutopilotParser.looksLikeMultiStepGoal("zomato khule biryani dekhao"))
+        assertTrue(AutopilotParser.looksLikeMultiStepGoal("amazon e giye laptop khojo"))
+        assertTrue(AutopilotParser.looksLikeMultiStepGoal("flipkart theke kom damer phone kine dao"))
+        assertTrue(AutopilotParser.looksLikeMultiStepGoal("rapido khule station e gari dako"))
+        assertTrue(AutopilotParser.looksLikeMultiStepGoal("cart e giye bill koto dekho"))
+
+        // Simple short offline commands & casual chat must NOT hijack into Vision Agent!
+        assertTrue(!AutopilotParser.looksLikeMultiStepGoal("কল মা"))
+        assertTrue(!AutopilotParser.looksLikeMultiStepGoal("ফোন খোলো"))
+        assertTrue(!AutopilotParser.looksLikeMultiStepGoal("জোমাটো খোলো"))
+        assertTrue(!AutopilotParser.looksLikeMultiStepGoal("আজকের আবহাওয়া কেমন?"))
+        assertTrue(!AutopilotParser.looksLikeMultiStepGoal("বাড়ি গিয়ে কী খাবো?"))
+
+        // Bengali & Banglish banking/UPI hard boundary!
+        assertTrue(VisionAgentProtocol.isBankOrUpiRequest("গুগল পে খুলে বিল দাও"))
+        assertTrue(VisionAgentProtocol.isBankOrUpiRequest("ফোনপে খোলো"))
+        assertTrue(VisionAgentProtocol.isBankOrUpiRequest("পেটিএম চালাও"))
+        assertTrue(VisionAgentProtocol.isBankOrUpiRequest("ব্যাংক অ্যাপ খোলো"))
+        assertTrue(VisionAgentProtocol.isBankOrUpiRequest("রাহুলকে টাকা পাঠাও"))
+        assertTrue(VisionAgentProtocol.isBankOrUpiRequest("gpay khule balance dekho"))
+        assertTrue(VisionAgentProtocol.isBankOrUpiRequest("phonepe chalao"))
+        assertTrue(VisionAgentProtocol.isBankOrUpiRequest("taka pathao"))
+        assertTrue(!VisionAgentProtocol.isBankOrUpiRequest("জোমাটো খুলে বিরিয়ানি দেখাও"))
+        assertTrue(!VisionAgentProtocol.isBankOrUpiRequest("অ্যামাজন খুলে ল্যাপটপ খোঁজো"))
+    }
 }

@@ -1199,8 +1199,21 @@ class BondhuEngine(private val appContext: Context) {
                 offlineCmd !is OfflineCommand.WhatsAppCall &&
                 offlineCmd !is OfflineCommand.WhatsAppSend &&
                 offlineCmd !is OfflineCommand.CallFamily &&
+                offlineCmd !is OfflineCommand.CallNextFamily &&
                 offlineCmd !is OfflineCommand.OpenCamera &&
                 offlineCmd !is OfflineCommand.TakePhoto &&
+                offlineCmd !is OfflineCommand.OpenGallery &&
+                offlineCmd !is OfflineCommand.AdjustVolume &&
+                offlineCmd !is OfflineCommand.OpenWifi &&
+                offlineCmd !is OfflineCommand.OpenDisplayTextSize &&
+                offlineCmd !is OfflineCommand.ReadMessages &&
+                offlineCmd !is OfflineCommand.FillOtp &&
+                offlineCmd !is OfflineCommand.FillForm &&
+                offlineCmd !is OfflineCommand.CheckScam &&
+                offlineCmd !is OfflineCommand.AlertFamily &&
+                offlineCmd !is OfflineCommand.QuickAddReminder &&
+                offlineCmd !is OfflineCommand.ListReminders &&
+                offlineCmd !is OfflineCommand.InstantReply &&
                 offlineCmd !is OfflineCommand.PauseHelperForBanking &&
                 offlineCmd !is OfflineCommand.StopSpeakingOrCancel &&
                 offlineCmd !is OfflineCommand.PlayYouTube
