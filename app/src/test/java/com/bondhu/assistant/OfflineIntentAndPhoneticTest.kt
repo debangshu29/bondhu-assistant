@@ -706,4 +706,21 @@ class OfflineIntentAndPhoneticTest {
         assertTrue(!report.contains("401234567"))
         assertTrue(!report.contains("9876543210"))
     }
+
+    @Test
+    fun v230SmartBrainPrioritizesWorkingVisionModelAndRules() {
+        // Fastest proven working free Vision model MUST sit at #1!
+        assertEquals("gemini-3.1-flash-lite", AiProviderType.GEMINI.defaultModel)
+        assertEquals("gemini-3.1-flash-lite", AiProviderType.GEMINI.fallbackModels.first())
+
+        // Vision system prompt MUST enforce broad-item clarification, phonetic app match, cart remove & value-for-money!
+        val prompt = VisionAgentProtocol.buildVisionSystemPrompt()
+        assertTrue(prompt.contains("NEVER blindly tap Add on item #1"))
+        assertTrue(prompt.contains("Ownly"))
+        assertTrue(prompt.contains("Domino's"))
+        assertTrue(prompt.contains("remove from cart"))
+        assertTrue(prompt.contains("value-for-money"))
+        assertTrue(prompt.contains("USER_LANGUAGE_PREF"))
+        assertTrue(prompt.contains("PURE GENERAL QUESTIONS"))
+    }
 }

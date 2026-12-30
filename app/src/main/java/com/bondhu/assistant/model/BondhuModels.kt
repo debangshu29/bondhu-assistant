@@ -87,16 +87,16 @@ enum class AiProviderType(
     GEMINI(
         id = "gemini",
         displayName = "Gemini (8 Free Models)",
-        defaultModel = "gemini-3.8-flash",
+        defaultModel = "gemini-3.1-flash-lite",
         fallbackModels = listOf(
+            "gemini-3.1-flash-lite",
+            "gemini-3.5-flash-lite",
+            "gemini-2.5-flash-lite",
+            "gemini-2.5-flash",
             "gemini-3.8-flash",
             "gemini-3.6-flash",
-            "gemini-3.5-flash-lite",
-            "gemini-3.1-flash-lite",
             "gemini-4-hydrogen",
-            "gemini-helium",
-            "gemini-2.5-flash-lite",
-            "gemini-2.5-flash"
+            "gemini-helium"
         ),
         keyHint = "1 free key rotates across all 8 free Gemini models",
         signupUrl = "https://aistudio.google.com/apikey"

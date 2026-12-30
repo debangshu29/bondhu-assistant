@@ -178,7 +178,7 @@ class AppLogsStore(context: Context) {
                 timestampMs = System.currentTimeMillis(),
                 provider = provider,
                 model = model,
-                sanitizedPayload = sanitizedPayload.take(600),
+                sanitizedPayload = sanitizedPayload.take(1000),
                 redactionCount = redactionCount,
                 status = status
             )

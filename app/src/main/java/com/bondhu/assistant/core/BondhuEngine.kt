@@ -291,8 +291,9 @@ class BondhuEngine(private val appContext: Context) {
             usingWhisperForSession = true
             val hint = buildString {
                 append(ContactsHelper.readNameHintsForWhisper(appContext, prefs, vaultStore))
-                append(" Flipkart, Minutes, MyJio, Amazon, Zomato, Swiggy, Blinkit, Zepto, Meesho, Myntra, ")
-                append("Urban Company, Airtel, WBSEDCL, Indane, FASTag, AirFiber, recharge, plan, 349, tap, click, cart, payment.")
+                append(" Ownly, Domino's, Zomato, Swiggy, Flipkart, Minutes, MyJio, Amazon, Blinkit, Zepto, Meesho, ")
+                append("Myntra, Urban Company, Airtel, WBSEDCL, Indane, FASTag, AirFiber, shawarma, biryani, pizza, ")
+                append("Pepper Barbecue Chicken, cake, flavour, cart, remove, recharge, value for money, plan, 349.")
             }.take(400)
             // Force "bn" (or "en") so Whisper NEVER hallucinates Korean/Hindi/Russian on Banglish speech!
             val langCode = when {
@@ -732,6 +733,7 @@ class BondhuEngine(private val appContext: Context) {
 
                 val stateText = buildString {
                     append("USER_GOAL: $autopilotGoal\n")
+                    append("USER_LANGUAGE_PREF: ${prefs.languagePref.id}\n")
                     append("CURRENT_APP: $curPkg\n")
                     append("PHONE_ENV:\n$envContext\n")
                     if (idCheckNote.isNotBlank()) append("LOCAL_ID_MATCH: $idCheckNote\n")
@@ -786,11 +788,18 @@ class BondhuEngine(private val appContext: Context) {
                         val el = svc.getElementByIndex(act.mark)
                         val label = el?.label.orEmpty().ifBlank { act.reason }
                         if (VisionAgentProtocol.isRiskyLabel(label) || VisionAgentProtocol.isRiskyLabel(act.reason)) {
-                            autopilotWaitingForAnswer = true
-                            _ui.update { it.copy(activeTaskSummary = "") }
-                            logsStore.logActivity("S$stepNum: Paused before risky '${label.take(40)}'", "SAFETY")
-                            respond("পরের বাটনটি হলো '${label.take(45)}' — আমি কি এগিয়ে যাব? Yes বা No বলুন।", openFollowUp = true)
-                            return@launch
+                            val goalAllowsRemove = listOf("remove", "delete from cart", "take out", "সরাও", "রিমুভ", "বাদ দাও", "হটাও")
+                                .any { autopilotGoal.lowercase().contains(it) }
+                            val isCartRemoveOnly = (label.lowercase().contains("remove") || act.reason.lowercase().contains("remove") ||
+                                label.lowercase().contains("minus") || act.reason.lowercase().contains("minus")) &&
+                                !label.lowercase().contains("account") && !label.lowercase().contains("uninstall")
+                            if (!(goalAllowsRemove && isCartRemoveOnly)) {
+                                autopilotWaitingForAnswer = true
+                                _ui.update { it.copy(activeTaskSummary = "") }
+                                logsStore.logActivity("S$stepNum: Paused before risky '${label.take(40)}'", "SAFETY")
+                                respond("পরের বাটনটি হলো '${label.take(45)}' — আমি কি এগিয়ে যাব? Yes বা No বলুন।", openFollowUp = true)
+                                return@launch
+                            }
                         }
                         _ui.update { it.copy(state = BondhuState.IDLE) }
                         AutopilotTiming.pauseSafely(180L)
@@ -1227,20 +1236,27 @@ class BondhuEngine(private val appContext: Context) {
             val offlineCmd = OfflineIntentMatcher.match(trimmed)
                 ?: localEnglish?.let { OfflineIntentMatcher.match(it) }
 
-            // Multi-step continuous goals ("open MyJio and recharge 349", "open Amazon and add item to cart",
-            // "open Zomato and pick cheapest chicken biryani 4+", OR in-app actions like "tap on Minutes")
-            // go straight to v2.0/v2.2 Vision Agent whenever Auto-Tap Helper is ON!
+            // v2.3.0 AI-BRAIN ARCHITECTURE:
+            // Make the Multimodal Vision Agent the DEFAULT brain for EVERY real task when Auto-Tap Helper is ON!
+            // No more brittle keyword lists silently falling back to single-step chat that hallucinates Zomato!
+            // Only instant local hardware/phone commands (Call, WhatsApp, Volume, Camera, Open single app, Reminder, etc.)
+            // bypass Vision for zero-latency offline execution.
             val helperReady = BondhuAccessibilityService.isEnabled(appContext)
-            val activePkgNow = if (helperReady) BondhuAccessibilityService.instance?.getActiveAppPackage().orEmpty() else ""
-            val isInsideThirdPartyApp = activePkgNow.isNotBlank() &&
-                activePkgNow != appContext.packageName &&
-                !activePkgNow.contains("launcher", ignoreCase = true) &&
-                !activePkgNow.contains("nexuslauncher", ignoreCase = true)
+            val wordCount = trimmed.split(Regex("\\s+")).filter { it.isNotBlank() }.size
+            val isSimpleChatGreeting = trimmed.lowercase() in setOf(
+                "hi", "hello", "hey", "namaskar", "good morning", "good evening", "good night",
+                "thanks", "thank you", "ok", "okay", "bye", "হ্যালো", "নমস্কার", "ধন্যবাদ", "হাই"
+            )
             val isComplexGoal = helperReady &&
                 !prefs.offlineOnlyMode &&
+                offlineCmd == null &&
+                !isSimpleChatGreeting &&
+                wordCount >= 2
+
+            val isAlsoExplicitMultiStep = helperReady &&
+                !prefs.offlineOnlyMode &&
                 (AutopilotParser.looksLikeMultiStepGoal(trimmed) ||
-                    (localEnglish != null && AutopilotParser.looksLikeMultiStepGoal(localEnglish)) ||
-                    (isInsideThirdPartyApp && offlineCmd == null && trimmed.split(Regex("\\s+")).size >= 2)) &&
+                    (localEnglish != null && AutopilotParser.looksLikeMultiStepGoal(localEnglish))) &&
                 offlineCmd !is OfflineCommand.CallContactByName &&
                 offlineCmd !is OfflineCommand.WhatsAppCall &&
                 offlineCmd !is OfflineCommand.WhatsAppSend &&
@@ -1264,7 +1280,7 @@ class BondhuEngine(private val appContext: Context) {
                 offlineCmd !is OfflineCommand.StopSpeakingOrCancel &&
                 offlineCmd !is OfflineCommand.PlayYouTube
 
-            if (isComplexGoal) {
+            if (isComplexGoal || isAlsoExplicitMultiStep) {
                 val goalText = if (localEnglish != null && localEnglish.lowercase() != trimmed.lowercase()) {
                     "$trimmed (meaning: $localEnglish)"
                 } else trimmed
