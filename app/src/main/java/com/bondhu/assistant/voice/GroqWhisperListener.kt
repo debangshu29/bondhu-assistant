@@ -351,10 +351,10 @@ class GroqWhisperListener(
                         if (rms < 5000.0) {
                             calibrationSum += rms
                             calibrationCount++
-                            noiseFloor = (calibrationSum / calibrationCount).coerceIn(50.0, 900.0)
+                            noiseFloor = (calibrationSum / calibrationCount).coerceIn(50.0, 650.0)
                         }
                     } else {
-                        val threshold = maxOf(noiseFloor * 2.5, 260.0).coerceAtMost(2200.0)
+                        val threshold = maxOf(noiseFloor * 2.0, 230.0).coerceAtMost(1450.0)
                         val isSpeechFrame = rms >= threshold
 
                         if (isSpeechFrame) {

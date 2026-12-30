@@ -47,6 +47,32 @@ internal fun ActivityHistoryTab(engine: BondhuEngine) {
         }
     }
 
+    // Self-Learned App Lessons section (view, delete, or clear — 100% transparent & privacy-scrubbed!)
+    var lessons by remember { mutableStateOf(engine.appLessons.allLessons()) }
+    if (lessons.isNotEmpty()) {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Text("Learned Tips (${lessons.size})", style = MaterialTheme.typography.titleMedium, color = BondhuColors.CalmTeal)
+            TextButton(onClick = {
+                engine.appLessons.clearAll()
+                lessons = emptyList()
+            }) { Text(stringResource(R.string.action_clear)) }
+        }
+        lessons.take(15).forEach { l ->
+            Card(shape = RoundedCornerShape(14.dp), colors = CardDefaults.cardColors(containerColor = BondhuColors.CalmTealSoft)) {
+                Row(modifier = Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("${l.appLabel} • ${l.kind} (${l.hitCount}×)", style = MaterialTheme.typography.labelMedium, color = BondhuColors.CalmTeal)
+                        Text(l.lessonText, style = MaterialTheme.typography.bodySmall, color = BondhuColors.Ink)
+                    }
+                    TextButton(onClick = {
+                        engine.appLessons.deleteLesson(l.id)
+                        lessons = engine.appLessons.allLessons()
+                    }) { Text(stringResource(R.string.action_delete), color = BondhuColors.HelpCoral) }
+                }
+            }
+        }
+    }
+
     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
         Text("Recent Activity (${items.size})", style = MaterialTheme.typography.titleMedium)
         TextButton(onClick = {

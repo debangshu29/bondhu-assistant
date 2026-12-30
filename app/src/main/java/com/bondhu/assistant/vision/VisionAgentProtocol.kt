@@ -10,7 +10,8 @@ data class VisionDecision(
     val reflection: String,
     val checklist: String,
     val note: String,
-    val action: VisionAction
+    val action: VisionAction,
+    val lesson: String = ""
 )
 
 sealed class VisionAction {
@@ -108,8 +109,33 @@ object VisionAgentProtocol {
     /** Detects explicit user approval to add an item ("Yes", "হ্যাঁ", "add it", "add to cart"). */
     fun isExplicitAddApproval(reply: String): Boolean {
         val low = reply.trim().lowercase()
-        return low in setOf("yes", "yes please", "ok", "okay", "sure", "add it", "add", "হ্যাঁ", "হাঁ", "আচ্ছা", "যোগ করো", "অ্যাড করো", "ঠিক আছে") ||
-            low.contains("add it") || low.contains("add that") || low.contains("yes add") || low.contains("হ্যাঁ অ্যাড") || low.contains("যোগ করো")
+        return isExplicitYesApproval(low) ||
+            low.contains("add it") || low.contains("add that") || low.contains("yes add") ||
+            low.contains("হ্যাঁ অ্যাড") || low.contains("যোগ করো")
+    }
+
+    /**
+     * Detects short Bengali/Banglish/English YES replies (including observed Whisper forms
+     * like "হে", "হ্যা", "যেস", "আ, যেস", "ইয়েস") so Bondhu ACTUALLY proceeds after confirmation!
+     */
+    fun isExplicitYesApproval(reply: String): Boolean {
+        val cleaned = reply.trim().lowercase()
+            .replace(Regex("[,।.!?]+"), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+        val exactYes = setOf(
+            "yes", "yes please", "ok", "okay", "sure", "yep", "yeah", "ha", "han", "haan",
+            "proceed", "go ahead", "continue", "add it", "add", "pay", "pay now",
+            "হ্যাঁ", "হাঁ", "হ্যা", "হে", "আচ্ছা", "ঠিক আছে", "করো", "করুন", "যান", "যাও",
+            "যোগ করো", "অ্যাড করো", "যেস", "আ যেস", "ইয়েস", "ইয়েস", "ওকে"
+        )
+        if (cleaned in exactYes) return true
+        val tokens = cleaned.split(" ").filter { it.isNotBlank() }
+        // Don't treat "no" or "change app" phrases as approval
+        if (tokens.any { it in setOf("no", "not", "stop", "cancel", "না", "থামো", "বাদ", "অন্য") }) return false
+        return tokens.size <= 3 && tokens.any {
+            it in setOf("yes", "yeah", "yep", "okay", "proceed", "হ্যাঁ", "হাঁ", "হ্যা", "হে", "যেস", "ইয়েস", "ইয়েস")
+        }
     }
 
     /** Native Gemini JSON Schema — eliminates brittle plain-text truncation & parsing bugs! */
@@ -121,6 +147,7 @@ object VisionAgentProtocol {
                 put("reflection", JSONObject().put("type", "STRING"))
                 put("plan", JSONObject().put("type", "STRING"))
                 put("note", JSONObject().put("type", "STRING"))
+                put("lesson", JSONObject().put("type", "STRING"))
                 put(
                     "action",
                     JSONObject()
@@ -160,6 +187,7 @@ object VisionAgentProtocol {
           "reflection": "1 short sentence: what changed & what is actually on screen",
           "plan": "compact checklist [✓] done [ ] todo",
           "note": "top candidate(s) seen ([App] Item ₹Price Rating Coupon) to keep in NOTEBOOK, or empty",
+          "lesson": "ONLY if you learned a reusable app quirk or fixed a mistake (e.g. 'Use × to close promo popup', 'Bold black price is real price'), else empty",
           "action": "OPEN_APP|TAP_MARK|TAP_XY|TYPE_SEARCH|TYPE|SCROLL|WAIT|BACK|HOME|ASK_USER|DONE|REFUSE",
           "app_name": "", "mark": 0, "x": 0, "y": 0, "text": "", "direction": "down", "seconds": 2, "reason": "", "message": ""
         }
@@ -172,7 +200,10 @@ object VisionAgentProtocol {
         - POPUPS & EXACT MATCH: Dismiss popups/ads/Skip first. Never pick a wrong model (iPhone 18 Pro != iPhone 16). Broad items ("cake", "pizza", "shawarma" without brand/flavour/size) -> search first, then ASK_USER with 2-3 real options!
         - REQUIRED FIELDS PER ACTION: OPEN_APP -> fill "app_name". TAP_MARK -> fill "mark" (>0) + "reason". TYPE_SEARCH/TYPE -> fill "mark" + "text". SCROLL -> fill "direction". WAIT -> fill "seconds" (1-4). ASK_USER/DONE -> fill "message". REFUSE -> fill "reason".
         - DEEP COMPARE & COUPONS: Apply Sort/Filter first, scroll 2-4 screens, save candidates in "note", check Cart/View Coupons for real final price; for cross-app comparisons check 2-4 installed apps in NOTEBOOK then present winners via ASK_USER.
-        - INDIAN CART FEES & PRICE ACCURACY: Always read the EXACT payable ₹ price (never confuse member/strikethrough MRP like ₹87 vs ₹90!). If a cart shows ANY handling fee, small-cart fee, or delivery fee, state the exact ₹ fee AND suggest BOTH: (a) how much ₹ more to add to waive the fee, OR (b) checking another installed app!
+        - INDIAN CART FEES, BILL BREAKDOWN & BLACK PRICE RULE:
+          1) Always read the **normal BOLD BLACK price** as the true item price! NEVER use yellow/highlighted conditional offer prices (e.g., "₹49 on orders above ₹199", "Bank Offer", "Unlock at ₹X", "Member price") as the item price — mention conditional yellow offers separately with their unlock amount!
+          2) Whenever checking a cart/checkout (Flipkart, Zomato, Swiggy, Blinkit, Zepto, Amazon, etc.), ALWAYS scroll/expand "Bill Details" / "Price Breakdown" and tell the user the FULL breakdown before asking to pay: Item Total + Handling/Small-Cart Fee + Delivery Fee + Platform Fee + GST/Tax − Discount/Coupon = **Final Payable ₹**. Also suggest adding ₹X more to waive small-cart fee OR checking another app!
+        - IN-APP BACK ARROW / CLOSE ×: On Zomato, Swiggy, and Flipkart modals or bottom sheets, system BACK often fails — tap visible top-left Back arrow (←) or Close (× / Dismiss) marks directly instead of giving up!
         - NEVER ADD WITHOUT ASKING: NEVER tap "Add" / "Add to Cart" or pick an item over the user's stated ₹ budget without calling ASK_USER with the exact item name, size, and ₹ price first!
         - NO LOOPS & MEMORY: Read CONVERSATION_MEMORY, RECENT_CANDIDATES_REMEMBERED, LAST_ACTION, and RECENT_STEPS carefully to resolve "it", "that", "second one", "same item", or "check another app"! After user says Yes/হ্যাঁ, ACT immediately (never repeat the same question!). If user asks to see more options, scroll/search broader. Follow USER_LANGUAGE_PREF ("en" -> English; otherwise warm simple Bengali). Pure general questions -> answer directly via DONE.
     """.trimIndent()
@@ -203,6 +234,8 @@ object VisionAgentProtocol {
                 val plan = obj.optString("plan", "").trim()
                 val noteRaw = obj.optString("note", "").trim()
                 val note = if (noteRaw.equals("NONE", ignoreCase = true) || noteRaw == "-") "" else noteRaw.take(200)
+                val lessonRaw = obj.optString("lesson", "").trim()
+                val lesson = if (lessonRaw.equals("NONE", ignoreCase = true) || lessonRaw == "-") "" else lessonRaw.take(140)
                 val cmd = obj.optString("action", "").trim().uppercase()
                 val action = when (cmd) {
                     "OPEN_APP" -> {
@@ -253,7 +286,7 @@ object VisionAgentProtocol {
                     )
                     else -> VisionAction.RetryParse(trimmed.take(80))
                 }
-                return VisionDecision(reflect, plan, note, action)
+                return VisionDecision(reflect, plan, note, action, lesson)
             } catch (_: Exception) {
                 // Fall through to legacy line parser if a backup text model emitted non-JSON
             }

@@ -316,4 +316,46 @@ internal object AccessibilityNodeActions {
         }
         return false
     }
+
+    /**
+     * Tries tapping an in-app Back arrow (`←` / Navigate up) or Close/Cross (`×` / Dismiss) button!
+     * Fixes Zomato/Swiggy/Flipkart bottom sheets & full-screen overlays where Android system BACK does nothing.
+     */
+    fun tryTapInAppBackOrClose(service: AccessibilityService, root: AccessibilityNodeInfo): Boolean {
+        val dm = service.resources.displayMetrics
+        val topBand = (dm.heightPixels * 0.22f).toInt()
+        val rect = Rect()
+        val q = ArrayDeque<AccessibilityNodeInfo>()
+        q.add(root)
+        var bestBack: Pair<AccessibilityNodeInfo, Rect>? = null
+        var bestClose: Pair<AccessibilityNodeInfo, Rect>? = null
+        val backKeywords = listOf("navigate up", "back", "arrow_back", "btn_back", "toolbar_back", "go back", "←", "‹")
+        val closeKeywords = listOf("close", "dismiss", "cancel", "cross", "ic_close", "btn_close", "×", "✕", "✖")
+        var visited = 0
+        while (q.isNotEmpty() && visited < 380) {
+            val n = q.removeFirst()
+            visited++
+            if (n.isVisibleToUser) {
+                val desc = n.contentDescription?.toString()?.trim()?.lowercase().orEmpty()
+                val text = n.text?.toString()?.trim()?.lowercase().orEmpty()
+                val resId = n.viewIdResourceName?.lowercase().orEmpty()
+                val combined = "$desc $text $resId"
+                n.getBoundsInScreen(rect)
+                val reasonableSize = rect.width() in dpPx(dm, 16)..dpPx(dm, 120) &&
+                    rect.height() in dpPx(dm, 16)..dpPx(dm, 120)
+                if (reasonableSize) {
+                    if (bestClose == null && closeKeywords.any { combined.contains(it) } &&
+                        !combined.contains("cancel order") && !combined.contains("close account")
+                    ) {
+                        bestClose = n to Rect(rect)
+                    } else if (bestBack == null && rect.top <= topBand && backKeywords.any { combined.contains(it) }) {
+                        bestBack = n to Rect(rect)
+                    }
+                }
+            }
+            for (i in 0 until n.childCount) n.getChild(i)?.let { q.add(it) }
+        }
+        val chosen = bestClose ?: bestBack ?: return false
+        return tapNodeOrGesture(service, chosen.first, chosen.second)
+    }
 }

@@ -663,6 +663,10 @@ class BondhuAccessibilityService : AccessibilityService() {
     }
 
     fun goBack(): Boolean = performGlobalAction(GLOBAL_ACTION_BACK)
+    fun tryTapInAppBackOrClose(): Boolean {
+        val root = getTargetAppRoot() ?: return false
+        return AccessibilityNodeActions.tryTapInAppBackOrClose(this, root)
+    }
     fun goHome(): Boolean = performGlobalAction(GLOBAL_ACTION_HOME)
 
     /** Taps the Nth (1-based) or LAST (`ordinal == -1`) visible content card on ANY app screen! */

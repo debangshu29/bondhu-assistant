@@ -93,8 +93,9 @@ class BondhuEngine(private val appContext: Context) {
     private var pendingCardPayAmount: Int? = null
     private var pendingCashAppName: String = ""
 
-    // v4.1: Thread-safe ConversationMemory + extracted VisionAgentRunner + Tap Debounce
+    // v4.3: Thread-safe ConversationMemory + On-Device Self-Learning AppLessonsMemory + VisionAgentRunner
     val conversationMemory = ConversationMemory()
+    val appLessons = AppLessonsMemory(appContext)
     private val visionRunner = VisionAgentRunner(
         appContext = appContext,
         scope = scope,
@@ -103,6 +104,7 @@ class BondhuEngine(private val appContext: Context) {
         logsStore = logsStore,
         aiRouter = aiRouter,
         conversationMemory = conversationMemory,
+        appLessons = appLessons,
         onStateUpdate = { state, reply, summary ->
             _ui.update { it.copy(state = state, replyText = reply, activeTaskSummary = summary) }
         },

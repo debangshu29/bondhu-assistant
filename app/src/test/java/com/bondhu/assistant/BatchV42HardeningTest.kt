@@ -4,6 +4,7 @@ import android.graphics.Rect
 import com.bondhu.assistant.accessibility.ScreenElement
 import com.bondhu.assistant.actions.SearchDeepLinks
 import com.bondhu.assistant.vision.PrivacyBadgeBuilder
+import com.bondhu.assistant.vision.VisionAgentProtocol
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -65,5 +66,23 @@ class BatchV42HardeningTest {
         assertEquals("com.application.zomato", zom!!.first)
 
         assertNull(SearchDeepLinks.buildSearchUri("Ownly", "chicken shawarma"))
+    }
+
+    @Test
+    fun v421PayLoopYesApprovalAndBillBreakdownRules() {
+        // Real Whisper replies observed in the user's 31 Dec Flipkart Minutes log!
+        assertTrue(VisionAgentProtocol.isExplicitYesApproval("হ্যাঁ"))
+        assertTrue(VisionAgentProtocol.isExplicitYesApproval("হে"))
+        assertTrue(VisionAgentProtocol.isExplicitYesApproval("আ, যেস"))
+        assertTrue(VisionAgentProtocol.isExplicitYesApproval("Yes"))
+        assertTrue(VisionAgentProtocol.isExplicitYesApproval("ok proceed"))
+        assertFalse(VisionAgentProtocol.isExplicitYesApproval("no"))
+        assertFalse(VisionAgentProtocol.isExplicitYesApproval("না থাক"))
+        assertFalse(VisionAgentProtocol.isExplicitYesApproval("check another app"))
+
+        val prompt = VisionAgentProtocol.buildVisionSystemPrompt()
+        assertTrue(prompt.contains("BOLD BLACK price", ignoreCase = true))
+        assertTrue(prompt.contains("Bill Details", ignoreCase = true))
+        assertTrue(prompt.contains("Back arrow", ignoreCase = true))
     }
 }

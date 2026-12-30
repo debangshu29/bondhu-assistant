@@ -33,6 +33,7 @@ internal class VisionAgentRunner(
     private val logsStore: AppLogsStore,
     private val aiRouter: FreeAiRouter,
     private val conversationMemory: ConversationMemory,
+    private val appLessons: AppLessonsMemory,
     private val onStateUpdate: (BondhuState, String, String) -> Unit,
     private val onSetIdleState: () -> Unit,
     private val onClearSummary: () -> Unit,
@@ -41,6 +42,7 @@ internal class VisionAgentRunner(
     var goal: String = ""
     var waitingForAnswer: Boolean = false
     var addApproved: Boolean = false
+    var riskyApproved: Boolean = false
 
     private var checklist: String = ""
     private var lastAskedQuestion: String = ""
@@ -61,6 +63,7 @@ internal class VisionAgentRunner(
         lastAskedQuestion = ""
         lastUserReply = ""
         addApproved = false
+        riskyApproved = false
         waitingForAnswer = false
         history.clear()
         notebook.clear()
@@ -77,6 +80,19 @@ internal class VisionAgentRunner(
         if (VisionAgentProtocol.isExplicitAddApproval(reply)) {
             addApproved = true
         }
+        if (VisionAgentProtocol.isExplicitYesApproval(reply)) {
+            riskyApproved = true
+        }
+        if (AppLessonsMemory.isUserCorrection(reply) && lastAskedQuestion.isNotBlank()) {
+            val pkg = BondhuAccessibilityService.instance?.getActiveAppPackage().orEmpty().ifBlank { "global" }
+            appLessons.recordLesson(
+                packageName = pkg,
+                rawLesson = "User corrected Bondhu (asked: ${lastAskedQuestion.take(40)} -> replied: ${reply.take(60)})",
+                kind = "USER_CORRECTION",
+                vaultEntries = vaultStore.loadEntries(),
+                emergencyPhone = prefs.emergencyContactPhone
+            )
+        }
         history.add("User answered: \"$reply\"")
     }
 
@@ -88,6 +104,7 @@ internal class VisionAgentRunner(
             lastAskedQuestion = ""
             lastUserReply = ""
             addApproved = false
+            riskyApproved = false
             history.clear()
             notebook.clear()
         }
@@ -153,6 +170,13 @@ internal class VisionAgentRunner(
                     waitingForAnswer = true
                     onClearSummary()
                     val appShort = curPkg.substringAfterLast('.').ifBlank { "the screen" }
+                    appLessons.recordLesson(
+                        packageName = curPkg,
+                        rawLesson = "Screen got stuck 3x after '$lastActionDesc'; try in-app ←/× or category instead.",
+                        kind = "STUCK_AVOID",
+                        vaultEntries = vaultStore.loadEntries(),
+                        emergencyPhone = prefs.emergencyContactPhone
+                    )
                     logsStore.logActivity("Vision Agent stuck after 3 tries on $curPkg", "VISION")
                     respond(tr("'$appShort'-এর একই স্ক্রিনে ৩ বার চেষ্টা করেছি কিন্তু পেজটি বদলায়নি। অন্যভাবে বা অন্য অ্যাপে চেষ্টা করব?", "Tried 3 times on '$appShort' but the screen didn't change. Want me to try another way or app?"), true)
                     return@launch
@@ -179,6 +203,7 @@ internal class VisionAgentRunner(
                 lastEnvPkg = curPkg
 
                 val memBlock = conversationMemory.buildContextBlock()
+                val lessonsBlock = appLessons.formatForPrompt(curPkg)
                 val stateText = buildString {
                     append("USER_GOAL: $goal\n")
                     append("USER_LANGUAGE_PREF: ${prefs.languagePref.id}\n")
@@ -188,6 +213,7 @@ internal class VisionAgentRunner(
                     } else {
                         append("PHONE_ENV: (unchanged from step 1)\n")
                     }
+                    if (lessonsBlock.isNotBlank()) append("$lessonsBlock\n")
                     if (idCheckNote.isNotBlank()) append("LOCAL_ID_MATCH: $idCheckNote\n")
                     if (memBlock.isNotBlank()) append("$memBlock\n")
                     append("PREVIOUS_PLAN: $checklist\n")
@@ -225,6 +251,16 @@ internal class VisionAgentRunner(
                 }
 
                 val decision = VisionAgentProtocol.parseDecision(aiRes.text)
+                if (decision.lesson.isNotBlank()) {
+                    appLessons.recordLesson(
+                        packageName = curPkg,
+                        rawLesson = decision.lesson,
+                        kind = "AI_LESSON",
+                        vaultEntries = vaultStore.loadEntries(),
+                        emergencyPhone = prefs.emergencyContactPhone
+                    )
+                    logsStore.logActivity("Learned tip: ${decision.lesson.take(70)}", "LEARN")
+                }
                 if (decision.checklist.isNotBlank()) checklist = decision.checklist
                 if (decision.note.isNotBlank() && notebook.none { it.equals(decision.note, ignoreCase = true) }) {
                     notebook.add(decision.note)
@@ -271,11 +307,17 @@ internal class VisionAgentRunner(
                             addApproved = false
                         }
                         if (VisionAgentProtocol.isRiskyLabel(label) || VisionAgentProtocol.isRiskyLabel(act.reason)) {
-                            waitingForAnswer = true
-                            onClearSummary()
-                            logsStore.logActivity("S$stepNum: Paused before risky '${label.take(40)}'", "SAFETY")
-                            respond(tr("পরের বাটনটি হলো '${label.take(45)}' — আমি কি এগিয়ে যাব? Yes বা No বলুন।", "The next button is '${label.take(45)}' — should I continue? Yes or No."), true)
-                            return@launch
+                            if (!riskyApproved) {
+                                lastAskedQuestion = "The next button is '${label.take(45)}' — should I continue? Yes or No."
+                                waitingForAnswer = true
+                                onClearSummary()
+                                logsStore.logActivity("S$stepNum: Paused before risky '${label.take(40)}'", "SAFETY")
+                                respond(tr("পরের বাটনটি হলো '${label.take(45)}' — আমি কি এগিয়ে যাব? Yes বা No বলুন।", "The next button is '${label.take(45)}' — should I continue? Yes or No."), true)
+                                return@launch
+                            }
+                            // Consume one-time user Yes/হ্যাঁ approval immediately and tap through (fixes Pay ₹144 loop!)
+                            riskyApproved = false
+                            logsStore.logActivity("S$stepNum: Approved risky tap '${label.take(40)}'", "SAFETY")
                         }
                         onSetIdleState()
                         AutopilotTiming.pauseSafely(180L)
@@ -287,10 +329,15 @@ internal class VisionAgentRunner(
                     }
                     is VisionAction.TapXY -> {
                         if (VisionAgentProtocol.isRiskyLabel(act.reason)) {
-                            waitingForAnswer = true
-                            onClearSummary()
-                            respond("পরের কাজটি হলো '${act.reason}' — আমি কি এগিয়ে যাব? Yes বা No বলুন।", true)
-                            return@launch
+                            if (!riskyApproved) {
+                                lastAskedQuestion = "Next action is '${act.reason}' — should I continue? Yes or No."
+                                waitingForAnswer = true
+                                onClearSummary()
+                                respond(tr("পরের কাজটি হলো '${act.reason}' — আমি কি এগিয়ে যাব? Yes বা No বলুন।", "The next action is '${act.reason}' — should I continue? Yes or No."), true)
+                                return@launch
+                            }
+                            riskyApproved = false
+                            logsStore.logActivity("S$stepNum: Approved risky TAP_XY '${act.reason}'", "SAFETY")
                         }
                         onSetIdleState()
                         AutopilotTiming.pauseSafely(180L)
@@ -306,6 +353,15 @@ internal class VisionAgentRunner(
                         val ok = withContext(Dispatchers.IO) {
                             val byIdx = if (act.mark > 0) svc.smartTypeAndSubmit(act.mark, act.text, act.submit) else false
                             if (byIdx) true else svc.typeIntoBestOpenInput(act.text, act.submit)
+                        }
+                        if (!ok) {
+                            appLessons.recordLesson(
+                                packageName = curPkg,
+                                rawLesson = "Direct search box typing failed; tap category tab or scroll instead.",
+                                kind = "ACTION_FIX",
+                                vaultEntries = vaultStore.loadEntries(),
+                                emergencyPhone = prefs.emergencyContactPhone
+                            )
                         }
                         lastActionDesc = "TYPE \"${act.text}\" submit=${act.submit} (${if (ok) "OK" else "FAILED — try category or scroll!"})"
                         history.add("S$stepNum [$curPkg]: $lastActionDesc")
@@ -340,10 +396,23 @@ internal class VisionAgentRunner(
                         AutopilotTiming.pauseSafely(350L)
                     }
                     VisionAction.Back -> {
-                        svc.goBack()
-                        lastActionDesc = "BACK"
-                        history.add("S$stepNum [$curPkg]: BACK")
-                        logsStore.logActivity("S$stepNum [$curPkg]: BACK", "VISION")
+                        // On Zomato/Swiggy/Flipkart modals & overlays, system BACK often does nothing.
+                        // If stuck on the same screen, try tapping an in-app back arrow (←) or close (×) button!
+                        val usedInApp = if (stuckCount >= 1) svc.tryTapInAppBackOrClose() else false
+                        if (usedInApp) {
+                            appLessons.recordLesson(
+                                packageName = curPkg,
+                                rawLesson = "System BACK didn't exit; tap visible in-app ← or × button instead.",
+                                kind = "NAVIGATION",
+                                vaultEntries = vaultStore.loadEntries(),
+                                emergencyPhone = prefs.emergencyContactPhone
+                            )
+                        } else {
+                            svc.goBack()
+                        }
+                        lastActionDesc = if (usedInApp) "BACK (tapped in-app ← / ×)" else "BACK"
+                        history.add("S$stepNum [$curPkg]: $lastActionDesc")
+                        logsStore.logActivity("S$stepNum [$curPkg]: $lastActionDesc", "VISION")
                         AutopilotTiming.pauseSafely(1150L)
                     }
                     VisionAction.Home -> {
