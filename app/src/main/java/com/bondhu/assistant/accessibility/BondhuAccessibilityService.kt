@@ -365,16 +365,21 @@ class BondhuAccessibilityService : AccessibilityService() {
         if (el != null) {
             tapNodeOrGesture(node, el.bounds)
         }
-        try {
-            Thread.sleep(750L)
-        } catch (_: InterruptedException) {
-            return false
-        }
 
-        // Re-read the freshly opened search screen and find the real focused/editable input!
-        val freshRoot = getTargetAppRoot() ?: return false
-        val realInput = findBestEditableInput(freshRoot) ?: return false
-        return fillAndMaybeSubmit(realInput, text, submitSearch)
+        // Poll up to 5 x 350ms (1.75s) for slower search-screen transitions on 4 GB RAM phones!
+        for (attempt in 1..5) {
+            try {
+                Thread.sleep(350L)
+            } catch (_: InterruptedException) {
+                return false
+            }
+            val freshRoot = getTargetAppRoot() ?: continue
+            val realInput = findBestEditableInput(freshRoot)
+            if (realInput != null) {
+                return fillAndMaybeSubmit(realInput, text, submitSearch)
+            }
+        }
+        return false
     }
 
     /** Tries to type into ANY currently focused or visible search box even without an index! */

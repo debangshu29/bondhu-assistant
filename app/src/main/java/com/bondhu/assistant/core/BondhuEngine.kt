@@ -91,12 +91,12 @@ class BondhuEngine(private val appContext: Context) {
     private var pendingCardPayAmount: Int? = null
     private var pendingCashAppName: String = ""
 
-    // v1.1.0: Continuous multi-step Autonomous Task Agent state
+    // v1.2.0: Human-like continuous Autonomous Task Agent (30-step safety budget + stuck-screen detector!)
     private var autopilotGoal: String = ""
     private val autopilotHistory = mutableListOf<String>()
     private var autopilotWaitingForAnswer: Boolean = false
     private var autopilotJob: Job? = null
-    private val maxAutopilotSteps = 12
+    private val maxAutopilotSteps = 30
 
     init {
         scope.launch {
@@ -628,21 +628,27 @@ class BondhuEngine(private val appContext: Context) {
     }
 
     /**
-     * v1.1.0 Continuous Multi-Step Autonomous Agent Loop!
-     * Runs up to 12 observe -> think -> act steps seamlessly on screen without making the user tap repeatedly.
-     * Pauses ONLY when user choice/confirmation is needed (and auto-opens the mic to hear their reply!).
+     * v1.2.0 Human-Like Continuous Autonomous Agent Loop!
+     * - Up to 30 smart steps (never arbitrarily stops halfway on real booking/recharge flows!)
+     * - Live stuck-screen detector (warns AI after 2 unchanged screens; pauses cleanly after 3 instead of looping!)
+     * - Never quits after 1 failed search box or tap — feeds the failure back so AI tries Categories/Back/Scroll!
+     * - Logs exact app + step + outcome into Activity History (now 1-tap Copy All / Share!).
      */
     private fun startAutopilotLoop(goal: String, resume: Boolean) {
         autopilotJob?.cancel()
+        activeTaskJob?.cancel()
         if (!resume) {
             autopilotGoal = goal
             autopilotHistory.clear()
         }
         autopilotWaitingForAnswer = false
-        logsStore.logActivity("Autopilot ${if (resume) "resumed" else "started"}: ${goal.take(55)}", "AUTOPILOT")
+        logsStore.logActivity("Autopilot ${if (resume) "resumed" else "started"}: ${goal.take(80)}", "AUTOPILOT")
 
         autopilotJob = scope.launch {
             val sysPrompt = AutopilotParser.buildAutopilotSystemPrompt()
+            var lastFingerprint = ""
+            var stuckCount = 0
+
             for (stepNum in 1..maxAutopilotSteps) {
                 val svc = BondhuAccessibilityService.instance
                 if (svc == null) {
@@ -650,16 +656,14 @@ class BondhuEngine(private val appContext: Context) {
                     return@launch
                 }
 
-                // Update calm floating progress text
                 _ui.update {
                     it.copy(
                         state = BondhuState.WORKING,
-                        replyText = "Step $stepNum/$maxAutopilotSteps: কাজ করছি…",
+                        replyText = "Step $stepNum: কাজ করছি…",
                         activeTaskSummary = goal.take(65)
                     )
                 }
 
-                // Read rich live screen snapshot (prices, ratings, ₹ totals, editability!)
                 val snap = svc.captureRichScreenMap()
                 if (snap != null && snap.isBlocked) {
                     logsStore.logActivity("Autopilot shielded bank/payment screen: ${snap.packageName}", "PRIVACY")
@@ -669,17 +673,43 @@ class BondhuEngine(private val appContext: Context) {
                     return@launch
                 }
 
-                val recentHist = autopilotHistory.takeLast(6).joinToString("\n")
+                val curPkg = snap?.packageName.orEmpty()
+                val curText = snap?.compactText.orEmpty()
+                val fp = AutopilotParser.screenFingerprint(curPkg, curText)
+                if (fp == lastFingerprint && stepNum > 1) {
+                    stuckCount++
+                } else {
+                    stuckCount = 0
+                }
+                lastFingerprint = fp
+
+                // Hard anti-spin protection: pause clearly after 3 identical unchanged screens!
+                if (stuckCount >= 3) {
+                    autopilotWaitingForAnswer = true
+                    _ui.update { it.copy(activeTaskSummary = "") }
+                    val appNote = curPkg.substringAfterLast('.').ifBlank { "the screen" }
+                    logsStore.logActivity("Autopilot paused (screen stuck on $curPkg after 3 tries)", "AUTOPILOT")
+                    respond("আমি '$appNote'-এর একই স্ক্রিনে ৩ বার চেষ্টা করেছি কিন্তু পেজটি বদলায়নি। আপনি কি আমাকে অন্যভাবে খুঁজতে বলবেন (যেমন category বা অন্য অ্যাপ)?", openFollowUp = true)
+                    return@launch
+                }
+
+                val stuckWarning = if (stuckCount >= 2) {
+                    "\nWARNING: Screen did NOT change after your last 2 actions! Do NOT repeat that step. Try a different button, a CATEGORY chip, SCROLL, BACK, or STEP:ASK_USER!\n"
+                } else ""
+
+                val recentHist = autopilotHistory.takeLast(8).joinToString("\n")
                 val statePrompt = buildString {
                     append("USER_GOAL: $autopilotGoal\n")
                     if (recentHist.isNotBlank()) append("STEPS_TAKEN_SO_FAR:\n$recentHist\n")
+                    if (stuckWarning.isNotBlank()) append(stuckWarning)
                     append("LIVE_SCREEN:\n")
-                    append(snap?.compactText?.take(4200) ?: "(No app window visible — use STEP:OPEN_APP|<app>)")
+                    append(curText.take(4200).ifBlank { "(No app window visible — use STEP:OPEN_APP|<app>)" })
                 }
 
                 val aiRes = aiRouter.askAutopilotStep(sysPrompt, statePrompt)
                 if (!aiRes.success) {
                     autopilotGoal = ""
+                    logsStore.logActivity("Autopilot AI error at step $stepNum: ${aiRes.providerUsed}", "ERROR")
                     respond(aiRes.text)
                     return@launch
                 }
@@ -687,7 +717,8 @@ class BondhuEngine(private val appContext: Context) {
                 when (val step = AutopilotParser.parseStep(aiRes.text)) {
                     is AutopilotStep.OpenApp -> {
                         val msg = PhoneActions.openAnyInstalledApp(appContext, step.appName)
-                        autopilotHistory.add("Step $stepNum: Opened ${step.appName}")
+                        autopilotHistory.add("Step $stepNum [on $curPkg]: OPEN_APP '${step.appName}' -> $msg")
+                        logsStore.logActivity("Step $stepNum: OPEN_APP ${step.appName}", "AUTOPILOT")
                         _ui.update { it.copy(state = BondhuState.WORKING, replyText = msg) }
                         AutopilotTiming.pauseSafely(2100L)
                     }
@@ -697,14 +728,16 @@ class BondhuEngine(private val appContext: Context) {
                         if (AutopilotParser.isRiskyButtonLabel(label) || AutopilotParser.isRiskyButtonLabel(step.reason)) {
                             autopilotWaitingForAnswer = true
                             _ui.update { it.copy(activeTaskSummary = "") }
+                            logsStore.logActivity("Step $stepNum: Paused before risky button '${label.take(40)}'", "SAFETY")
                             respond("পরের বাটনটি হলো '${label.take(45)}' — আমি কি এগিয়ে যাব? Yes বা No বলুন।", openFollowUp = true)
                             return@launch
                         }
-                        // Briefly collapse floating card so the tap lands straight on the app!
                         _ui.update { it.copy(state = BondhuState.IDLE) }
                         AutopilotTiming.pauseSafely(180L)
                         val (ok, tapped) = svc.tapElementByIndex(step.index)
-                        autopilotHistory.add("Step $stepNum: Tapped #${step.index} \"${tapped.take(36)}\" (ok=$ok)")
+                        val outcome = if (ok) "OK" else "FAILED (try another element, scroll, or category!)"
+                        autopilotHistory.add("Step $stepNum [on $curPkg]: TAP #${step.index} \"${tapped.take(36)}\" -> $outcome")
+                        logsStore.logActivity("Step $stepNum [$curPkg]: TAP \"${tapped.take(36)}\" ($outcome)", "AUTOPILOT")
                         AutopilotTiming.pauseSafely(1450L)
                     }
                     is AutopilotStep.TypeAndSearch -> {
@@ -714,32 +747,30 @@ class BondhuEngine(private val appContext: Context) {
                             val byIdx = if (step.index > 0) svc.smartTypeAndSubmit(step.index, step.text, step.submit) else false
                             if (byIdx) true else svc.typeIntoBestOpenInput(step.text, step.submit)
                         }
-                        autopilotHistory.add("Step $stepNum: Typed \"${step.text}\" submit=${step.submit} (ok=$ok)")
-                        if (!ok) {
-                            autopilotWaitingForAnswer = true
-                            _ui.update { it.copy(activeTaskSummary = "") }
-                            respond("সার্চ বক্সটি খুঁজে লিখতে পারিনি। সার্চ বক্সে একবার ট্যাপ করে বলুন 'আবার চেষ্টা করো' বা কী করব বলুন।", openFollowUp = true)
-                            return@launch
-                        }
-                        AutopilotTiming.pauseSafely(1900L)
+                        val outcome = if (ok) "OK" else "FAILED (do NOT retry same box — use a Category chip or scroll instead!)"
+                        autopilotHistory.add("Step $stepNum [on $curPkg]: TYPE \"${step.text}\" submit=${step.submit} -> $outcome")
+                        logsStore.logActivity("Step $stepNum [$curPkg]: TYPE \"${step.text}\" ($outcome)", "AUTOPILOT")
+                        // Keep running instead of quitting — let Autopilot pivot to Categories/Search icon/Scroll!
+                        AutopilotTiming.pauseSafely(if (ok) 1850L else 900L)
                     }
                     is AutopilotStep.Scroll -> {
                         _ui.update { it.copy(state = BondhuState.IDLE) }
                         AutopilotTiming.pauseSafely(180L)
                         val ok = svc.scrollCurrentScreen(step.direction)
-                        autopilotHistory.add("Step $stepNum: Scrolled ${step.direction} (ok=$ok)")
+                        autopilotHistory.add("Step $stepNum [on $curPkg]: SCROLL ${step.direction} (ok=$ok)")
+                        logsStore.logActivity("Step $stepNum [$curPkg]: SCROLL ${step.direction} (ok=$ok)", "AUTOPILOT")
                         AutopilotTiming.pauseSafely(1150L)
                     }
                     AutopilotStep.Back -> {
                         svc.goBack()
-                        autopilotHistory.add("Step $stepNum: Pressed Back")
+                        autopilotHistory.add("Step $stepNum [on $curPkg]: BACK")
+                        logsStore.logActivity("Step $stepNum [$curPkg]: BACK", "AUTOPILOT")
                         AutopilotTiming.pauseSafely(1100L)
                     }
                     is AutopilotStep.AskUser -> {
-                        // Pause cleanly, speak question aloud, AND auto-open the mic!
                         autopilotWaitingForAnswer = true
                         _ui.update { it.copy(activeTaskSummary = "") }
-                        logsStore.logActivity("Autopilot asked user: ${step.question.take(55)}", "AUTOPILOT")
+                        logsStore.logActivity("Step $stepNum: ASK_USER -> ${step.question.take(70)}", "AUTOPILOT")
                         respond(step.question, openFollowUp = true)
                         return@launch
                     }
@@ -748,23 +779,24 @@ class BondhuEngine(private val appContext: Context) {
                         autopilotHistory.clear()
                         autopilotWaitingForAnswer = false
                         _ui.update { it.copy(activeTaskSummary = "") }
-                        logsStore.logActivity("Autopilot completed: ${step.summary.take(55)}", "AUTOPILOT")
+                        logsStore.logActivity("Autopilot DONE: ${step.summary.take(70)}", "AUTOPILOT")
                         respond(step.summary, openFollowUp = false)
                         return@launch
                     }
                     is AutopilotStep.RawReply -> {
                         autopilotWaitingForAnswer = step.text.trim().endsWith("?")
                         _ui.update { it.copy(activeTaskSummary = "") }
+                        logsStore.logActivity("Autopilot reply: ${step.text.take(70)}", "AUTOPILOT")
                         respond(step.text, openFollowUp = autopilotWaitingForAnswer)
                         return@launch
                     }
                 }
             }
 
-            // Reached max step budget safely without looping forever
+            // Reached 30-step safety budget -> pause calmly & let user say "continue"
             autopilotWaitingForAnswer = true
             _ui.update { it.copy(activeTaskSummary = "") }
-            respond("১২টি ধাপ সম্পন্ন করেছি। এরপর কী করতে চান বলুন?", openFollowUp = true)
+            respond("অনেকগুলো ধাপ হয়ে গেছে — আমি কি চালিয়ে যাব? (Yes / No বলুন)", openFollowUp = true)
         }
     }
 

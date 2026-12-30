@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -1134,25 +1135,65 @@ private fun OfflineVaultTab(engine: BondhuEngine) {
 
 @Composable
 private fun ActivityHistoryTab(engine: BondhuEngine) {
+    val context = LocalContext.current
     var items by remember { mutableStateOf(engine.logsStore.loadActivity()) }
-    val fmt = remember { SimpleDateFormat("dd MMM, h:mm a", Locale.ENGLISH) }
+    var copiedMsg by remember { mutableStateOf("") }
+    val fmt = remember { SimpleDateFormat("dd MMM, h:mm:ss a", Locale.ENGLISH) }
+
+    val fullText = remember(items) {
+        items.joinToString("\n") { log ->
+            "[${fmt.format(Date(log.timestampMs))}] [${log.source}] ${log.summary}"
+        }
+    }
 
     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
         Text("Recent Activity (${items.size})", style = MaterialTheme.typography.titleMedium)
         TextButton(onClick = {
             engine.logsStore.clearActivity()
             items = emptyList()
+            copiedMsg = ""
         }) { Text("Clear") }
+    }
+
+    if (items.isNotEmpty()) {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(
+                onClick = {
+                    val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                    cm.setPrimaryClip(android.content.ClipData.newPlainText("Bondhu Activity Log", fullText))
+                    copiedMsg = "Copied all ${items.size} entries! Paste anywhere to send."
+                },
+                modifier = Modifier.weight(1f)
+            ) { Text("Copy All") }
+            OutlinedButton(
+                onClick = {
+                    val send = Intent(Intent.ACTION_SEND).apply {
+                        type = "text/plain"
+                        putExtra(Intent.EXTRA_SUBJECT, "Bondhu Activity History")
+                        putExtra(Intent.EXTRA_TEXT, fullText)
+                    }
+                    context.startActivity(Intent.createChooser(send, "Share Activity Log"))
+                },
+                modifier = Modifier.weight(1f)
+            ) { Text("Share") }
+        }
+        if (copiedMsg.isNotBlank()) {
+            Text(copiedMsg, style = MaterialTheme.typography.labelMedium, color = BondhuColors.LeafGreen)
+        }
     }
 
     if (items.isEmpty()) {
         Text("Nothing logged yet.", color = BondhuColors.MutedInk)
     } else {
-        items.forEach { log ->
-            Card(shape = RoundedCornerShape(16.dp), colors = CardDefaults.cardColors(containerColor = BondhuColors.SoftCard)) {
-                Column(modifier = Modifier.fillMaxWidth().padding(14.dp)) {
-                    Text("${fmt.format(Date(log.timestampMs))} • ${log.source}", style = MaterialTheme.typography.labelMedium, color = BondhuColors.MarigoldDark)
-                    Text(log.summary, style = MaterialTheme.typography.bodyMedium, color = BondhuColors.Ink)
+        SelectionContainer {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                items.forEach { log ->
+                    Card(shape = RoundedCornerShape(16.dp), colors = CardDefaults.cardColors(containerColor = BondhuColors.SoftCard)) {
+                        Column(modifier = Modifier.fillMaxWidth().padding(14.dp)) {
+                            Text("${fmt.format(Date(log.timestampMs))} • ${log.source}", style = MaterialTheme.typography.labelMedium, color = BondhuColors.MarigoldDark)
+                            Text(log.summary, style = MaterialTheme.typography.bodyMedium, color = BondhuColors.Ink)
+                        }
+                    }
                 }
             }
         }
@@ -1161,8 +1202,16 @@ private fun ActivityHistoryTab(engine: BondhuEngine) {
 
 @Composable
 private fun OnlineAuditTab(engine: BondhuEngine) {
+    val context = LocalContext.current
     var items by remember { mutableStateOf(engine.logsStore.loadNetworkAudit()) }
+    var copiedMsg by remember { mutableStateOf("") }
     val fmt = remember { SimpleDateFormat("dd MMM, h:mm:ss a", Locale.ENGLISH) }
+
+    val fullText = remember(items) {
+        items.joinToString("\n\n---\n") { e ->
+            "[${fmt.format(Date(e.timestampMs))}] ${e.provider} | ${e.model} | ${e.status} (redacted=${e.redactionCount})\n${e.sanitizedPayload}"
+        }
+    }
 
     Card(
         shape = RoundedCornerShape(18.dp),
@@ -1181,28 +1230,60 @@ private fun OnlineAuditTab(engine: BondhuEngine) {
         TextButton(onClick = {
             engine.logsStore.clearNetworkAudit()
             items = emptyList()
+            copiedMsg = ""
         }) { Text("Clear") }
+    }
+
+    if (items.isNotEmpty()) {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(
+                onClick = {
+                    val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                    cm.setPrimaryClip(android.content.ClipData.newPlainText("Bondhu Online Log", fullText))
+                    copiedMsg = "Copied all ${items.size} entries! Paste anywhere to send."
+                },
+                modifier = Modifier.weight(1f)
+            ) { Text("Copy All") }
+            OutlinedButton(
+                onClick = {
+                    val send = Intent(Intent.ACTION_SEND).apply {
+                        type = "text/plain"
+                        putExtra(Intent.EXTRA_SUBJECT, "Bondhu Online Audit Log")
+                        putExtra(Intent.EXTRA_TEXT, fullText)
+                    }
+                    context.startActivity(Intent.createChooser(send, "Share Online Log"))
+                },
+                modifier = Modifier.weight(1f)
+            ) { Text("Share") }
+        }
+        if (copiedMsg.isNotBlank()) {
+            Text(copiedMsg, style = MaterialTheme.typography.labelMedium, color = BondhuColors.LeafGreen)
+        }
     }
 
     if (items.isEmpty()) {
         Text("Zero data has been sent online yet. ✨", color = BondhuColors.LeafGreen)
     } else {
-        items.forEach { entry ->
-            Card(shape = RoundedCornerShape(16.dp), colors = CardDefaults.cardColors(containerColor = BondhuColors.SoftCard)) {
-                Column(modifier = Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(
-                        text = "${fmt.format(Date(entry.timestampMs))} • ${entry.provider} (${entry.status})",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = if (entry.status == "ERROR") BondhuColors.HelpCoral else BondhuColors.CalmTeal
-                    )
-                    if (entry.redactionCount > 0) {
-                        Text(
-                            text = "🛡 Redacted ${entry.redactionCount} sensitive item(s) before sending",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = BondhuColors.LeafGreen
-                        )
+        SelectionContainer {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                items.forEach { entry ->
+                    Card(shape = RoundedCornerShape(16.dp), colors = CardDefaults.cardColors(containerColor = BondhuColors.SoftCard)) {
+                        Column(modifier = Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(
+                                text = "${fmt.format(Date(entry.timestampMs))} • ${entry.provider} (${entry.status})",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (entry.status == "ERROR") BondhuColors.HelpCoral else BondhuColors.CalmTeal
+                            )
+                            if (entry.redactionCount > 0) {
+                                Text(
+                                    text = "🛡 Redacted ${entry.redactionCount} sensitive item(s) before sending",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = BondhuColors.LeafGreen
+                                )
+                            }
+                            Text(entry.sanitizedPayload, style = MaterialTheme.typography.bodyMedium, color = BondhuColors.Ink)
+                        }
                     }
-                    Text(entry.sanitizedPayload, style = MaterialTheme.typography.bodyMedium, color = BondhuColors.Ink)
                 }
             }
         }

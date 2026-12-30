@@ -414,5 +414,13 @@ class OfflineIntentAndPhoneticTest {
         assertTrue(!AutopilotParser.isRiskyButtonLabel("Proceed to buy"))
         assertTrue(!AutopilotParser.isRiskyButtonLabel("Continue"))
         assertTrue(!AutopilotParser.isRiskyButtonLabel("Add to cart"))
+
+        // Stuck-screen fingerprint check
+        val fpA = AutopilotParser.screenFingerprint("com.rapido.passenger", "[1] btn \"Drop\"\n[2] card \"Bike\"")
+        val fpB = AutopilotParser.screenFingerprint("com.rapido.passenger", "[1] btn \"Drop\"\n[2] card \"Bike\"")
+        val fpC = AutopilotParser.screenFingerprint("com.rapido.passenger", "[1] btn \"Confirm\"\n[2] card \"Auto ₹78\"")
+        assertEquals(fpA, fpB)
+        assertTrue(fpA != fpC)
+        assertTrue(AutopilotParser.looksLikeMultiStepGoal("recharge my phone and select the plan"))
     }
 }

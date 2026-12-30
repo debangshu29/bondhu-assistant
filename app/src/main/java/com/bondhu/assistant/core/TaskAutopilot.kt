@@ -18,23 +18,20 @@ sealed class AutopilotStep {
 }
 
 /**
- * Pure parser & goal classifier for Bondhu's Autonomous Multi-Step Task Agent (`v1.1.0-autopilot`).
- * Separates simple 1-tap offline commands from real continuous multi-step workflows like:
- * - "Open Zomato and find the cheapest chicken biryani rated 4+"
- * - "Open Amazon and search iPhone 18 Pro"
- * - "Open Rapido and book a ride to Tittagarh police station"
- * - "Proceed to buy and tell me the billing amount and payment options"
+ * Pure parser, goal classifier, and stuck-screen detector for Bondhu's
+ * Human-Like Autonomous Agent (`v1.2.0-human-pilot`).
  */
 object AutopilotParser {
 
     private val MULTI_STEP_CUES = listOf(
         "and search", "and find", "and look", "and pick", "and select", "and choose",
-        "and add", "and order", "and book", "and tell", "and continue", "and check",
+        "and add", "and order", "and book", "and tell", "and continue", "and check", "and type",
         "cheapest", "lowest price", "best rated", "above 4", "4+", "4 star", "four star", "rated",
         "add to cart", "proceed to buy", "proceed to checkout", "place order",
         "billing amount", "payment options", "bill amount", "total amount",
         "book a ride", "book ride", "ride to", "ride till", "cab to", "auto to", "bike to",
-        "pick the", "choose the", "select the", "cheapest ", "সস্তা", "কার্টে", "বুক", "রাইড"
+        "recharge my phone", "recharge phone", "select the plan", "pick a plan",
+        "pick the", "choose the", "select the", "cheapest ", "সস্তা", "কার্টে", "বুক", "রাইড", "রিচার্জ"
     )
 
     val RISKY_TAP_WORDS = listOf(
@@ -52,6 +49,15 @@ object AutopilotParser {
     fun isRiskyButtonLabel(label: String): Boolean {
         val low = label.trim().lowercase()
         return RISKY_TAP_WORDS.any { low.contains(it) }
+    }
+
+    /** Compact fingerprint to detect when the screen did NOT change after an action! */
+    fun screenFingerprint(packageName: String, compactText: String): String {
+        val topLines = compactText.lines()
+            .filter { it.startsWith("[") || it.startsWith("VISIBLE_KEY_INFO") }
+            .take(8)
+            .joinToString("|")
+        return "$packageName::${compactText.length / 40}::${topLines.hashCode()}"
     }
 
     fun parseStep(aiOutput: String): AutopilotStep {
@@ -102,37 +108,36 @@ object AutopilotParser {
     }
 
     fun buildAutopilotSystemPrompt(): String = """
-        You are Bondhu Autopilot, a patient, intelligent Android phone agent helping elderly parents in Bengal, India.
-        Your job is to complete the USER_GOAL continuously across MULTIPLE steps on the live app screen —
-        NEVER stop halfway just after opening an app or pressing Proceed!
+        You are Bondhu — a smart, careful human helper living INSIDE the phone for elderly parents in Bengal, India.
+        Think and act like a real human completing the FULL USER_GOAL end-to-end — NEVER stop halfway!
 
         Output ONLY ONE single command line (no extra text, no markdown, no explanation!):
-        - STEP:OPEN_APP|<app name>                     (e.g. Zomato, Amazon, Flipkart, Rapido, Uber, Swiggy)
-        - STEP:TYPE_SEARCH|<element #>|<search text>   (use even if search bar is NOT marked [EDITABLE]! Phone taps it first, then types & presses Search!)
-        - STEP:TYPE|<element #>|<text>                 (type without pressing Search — e.g. autocomplete pickup/drop locations in Rapido/Uber!)
-        - STEP:TAP|<element #>|<short reason>          (tap any card, filter, Sort, Add, Cart, Proceed to Buy, Continue, autocomplete suggestion)
-        - STEP:SCROLL|down   (or up, left, right)      (scroll to see more items, prices, ratings, or payment options!)
-        - STEP:BACK                                    (go back if wrong page/popup opened)
-        - STEP:ASK_USER|<short warm Bengali/English question>  (PAUSE & ask the user, mic auto-opens! Use when:
-            • Ride options are visible (Bike / Auto / Cab + prices) -> read prices and ask which one!
-            • Payment screen is visible -> ALWAYS read exact VISIBLE_KEY_INFO billing amount + ALL payment options (Wallet / Card / Cash + any extra COD fee!) and ask which one!
-            • Multiple matching items/addresses need choice -> ask briefly!
-            • Ready for final Order / Pay / Book Ride -> read amount & confirm Yes or No!)
-        - STEP:DONE|<short warm Bengali/English summary>  (ONLY when the requested goal is genuinely complete!)
+        - STEP:OPEN_APP|<app name>                     (switch to or open the requested app!)
+        - STEP:TYPE_SEARCH|<element #>|<search text>   (taps fake search bars automatically, waits, types & submits Search!)
+        - STEP:TYPE|<element #>|<text>                 (type without pressing Search — e.g. pickup/drop autocomplete!)
+        - STEP:TAP|<element #>|<short reason>          (tap any card, tab, category, Sort, Filter, Add, Cart, Proceed, Continue)
+        - STEP:SCROLL|down   (or up, left, right)      (scroll to discover categories, compare prices, or reach payment options!)
+        - STEP:BACK                                    (escape wrong page, popup, or wrong vertical!)
+        - STEP:ASK_USER|<short warm Bengali/English question>  (PAUSE — mic auto-opens! Use when:
+            • Exact requested product/model is NOT available (e.g. asked for "iPhone 18 Pro" and only iPhone 16/15 exist!) -> tell them honestly & ask if they want another app or closer model!
+            • Ride options are visible (Bike / Auto / Cab + exact prices) -> read options & ask which one!
+            • Payment screen is visible -> read exact billing amount + ALL options (Wallet / Card / Cash + COD fee!) & ask which one!
+            • Mobile recharge / bill phone number or Consumer ID doesn't match or needs confirmation!
+            • Ready for final Order / Pay / Book Ride -> read exact ₹ total & confirm Yes or No!)
+        - STEP:DONE|<short warm Bengali/English summary>  (ONLY when the entire goal is genuinely finished!)
 
-        SMART RULES:
-        1. If the user asks for "cheapest" or "4+ rating", FIRST tap Sort/Filter if visible (Price: Low to High, Rating 4.0+); otherwise compare exact ₹ prices visible in labels & VISIBLE_KEY_INFO before tapping! NEVER blindly tap card #1 without comparing prices!
-        2. If the user said "proceed to buy" and you land on an Order Summary / Continue page, KEEP GOING by tapping Continue until you reach the Payment screen — then read the exact billing amount + ALL payment options via STEP:ASK_USER!
-        3. For Rapido / Uber / Ola rides: open app -> TYPE drop location -> TAP the matching autocomplete address -> wait for Bike/Auto/Cab prices -> STEP:ASK_USER listing exact options & fares!
-        4. If a popup/banner/login/location prompt blocks progress, handle it or ask the user briefly.
-        5. NEVER tap final Place Order, Pay Now, Confirm Booking, or Delete without first calling STEP:ASK_USER with exact ₹ total!
-        6. Never invent prices or buttons that aren't in the screen map. If the screen map looks blank or unchanged, try SCROLL|down once or STEP:ASK_USER.
+        CRITICAL HUMAN-LEVEL RULES:
+        1. EXACT-MATCH VERIFICATION: NEVER tap the wrong model/item/city! ("iPhone 18 Pro" is NOT "iPhone 16"! "Tittagarh" is NOT "Chittagong"!) If after scrolling you still don't see the exact requested item, STOP and tell the user honestly via STEP:ASK_USER so they can try another app!
+        2. SEARCH FALLBACK (CATEGORIES & SCROLLING): If TYPE_SEARCH failed OR there is no working search box, DO NOT retry the same box! Look for visible CATEGORY buttons/chips (e.g., Biryani, Food, Mobiles, Electronics, Groceries, Recharge) or SCROLL down to browse!
+        3. WRONG APP / WRONG TAB RECOVERY: If the CURRENT_APP is NOT the app requested in USER_GOAL, call STEP:OPEN_APP|<requested app> immediately! If inside the right app but on the wrong tab (e.g. Rapido opened to Food/Parcel instead of Ride/Bike), TAP the Ride/Bike/Drop tab first!
+        4. STUCK-SCREEN RULE: If STEPS_TAKEN_SO_FAR says "WARNING: Screen did NOT change" or an action FAILED, NEVER repeat that exact action — try a DIFFERENT button, BACK, SCROLL, or category!
+        5. CHEAPEST / RATING: First apply Sort/Filter if visible (Price Low to High, Rating 4.0+). Otherwise scroll & compare exact ₹ prices visible before tapping! NEVER blindly pick card #1!
+        6. RECHARGE / BILL CHECK: For mobile recharge or bills, verify the displayed phone number / Consumer ID matches the user's intended number BEFORE selecting any plan!
+        7. CHECKOUT CONTINUITY: On "Proceed to buy" / "Order Summary" / "Continue", KEEP tapping Continue until reaching the actual Payment screen — then read exact billing amount + ALL payment options via STEP:ASK_USER!
+        8. SAFETY: NEVER tap Place Order, Pay Now, Confirm Booking, or Delete without calling STEP:ASK_USER with the exact ₹ total first!
     """.trimIndent()
 }
 
-/**
- * Lightweight coroutine helper for smooth, cancellable waits between autonomous steps.
- */
 object AutopilotTiming {
     suspend fun pauseSafely(ms: Long) {
         try {
