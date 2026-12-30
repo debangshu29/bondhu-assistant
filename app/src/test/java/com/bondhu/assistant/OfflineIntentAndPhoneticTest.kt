@@ -754,4 +754,21 @@ class OfflineIntentAndPhoneticTest {
         assertTrue(prompt.contains("NOTEBOOK"))
         assertTrue(prompt.contains("View Coupons"))
     }
+
+    @Test
+    fun v241AntiLoopRepeatQuestionDetectorWorksGenerically() {
+        assertTrue(
+            VisionAgentProtocol.isLikelyRepeatedQuestion(
+                "Found Chicken Shawarma Fold ₹65 under ₹100. Should I add this?",
+                "Under ₹100 there is Chicken Shawarma Fold ₹65. Want to add this?"
+            )
+        )
+        assertTrue(
+            !VisionAgentProtocol.isLikelyRepeatedQuestion(
+                "Found Chicken Shawarma Fold ₹65. Should I add this?",
+                "Cart total is ₹145 with ₹15 COD fee. Pay by Debit Card or Cash?"
+            )
+        )
+        assertTrue(VisionAgentProtocol.buildVisionSystemPrompt().contains("NEVER REPEAT A QUESTION AFTER USER REPLIES"))
+    }
 }

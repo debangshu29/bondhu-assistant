@@ -124,7 +124,24 @@ object VisionAgentProtocol {
             • Use ONLY apps listed in `PHONE_ENV: INSTALLED_TRUSTED_APPS` (check the 2–4 apps requested, or up to 3 relevant installed apps if they didn't name exact ones!).
             • For EACH app: search -> apply filter/sort if helpful -> scroll 1–2 screens -> save top 1–2 finalists into `NOTE:` -> then call `OPEN_APP|<next app>`!
             • Once all target apps are checked in `NOTEBOOK`, call `ACTION:ASK_USER` with a crisp side-by-side comparison of the top winners (app, shop/brand, ₹ price, rating, coupon/delivery note, and your honest best-value pick) and ask which one they want to open/order!
+        20. NEVER REPEAT A QUESTION AFTER USER REPLIES:
+            Read `LAST_ACTION` and `RECENT_STEPS` (`Bondhu asked user: ...` + `User answered: ...`) carefully!
+            • If the user answered "Yes" / "হ্যাঁ" / "OK" / "Add it" to a card/option you JUST offered, IMMEDIATELY EXECUTE the next action (`TAP_MARK` on that item / `Add` / open Cart / continue)! NEVER ask the same question again!
+            • If the user said "show me what items exist first" / "আগে দেখান কী আইটেম আছে" / "show more" / "no", DO NOT repeat the same single item — `SCROLL|down` or search a broader category (e.g. momo / roll / meals under ₹100!) so they can actually see MORE options!
+            • If the user's Bengali speech has minor typos (e.g., "এক শ্রাকার মদ্দে" = "under ₹100", "পেট বর্গে" = "filling meal"), infer the real everyday meaning smartly!
     """.trimIndent()
+
+    /** Generic anti-loop detector (zero hardcoded names!): catches AI re-asking the same question after a user reply. */
+    fun isLikelyRepeatedQuestion(previousQuestion: String, candidateQuestion: String): Boolean {
+        val prev = previousQuestion.lowercase().replace(Regex("[^\\p{L}\\p{N}\\s]"), " ")
+            .split(Regex("\\s+")).filter { it.length >= 3 }.toSet()
+        val next = candidateQuestion.lowercase().replace(Regex("[^\\p{L}\\p{N}\\s]"), " ")
+            .split(Regex("\\s+")).filter { it.length >= 3 }.toSet()
+        if (prev.isEmpty() || next.isEmpty()) return false
+        val shared = prev.intersect(next).size
+        val ratio = shared.toFloat() / minOf(prev.size, next.size).coerceAtLeast(1).toFloat()
+        return shared >= 3 && ratio >= 0.45f
+    }
 
     fun parseDecision(rawOutput: String): VisionDecision {
         val lines = rawOutput.lines().map { it.trim() }.filter { it.isNotBlank() }

@@ -93,9 +93,11 @@ class BondhuEngine(private val appContext: Context) {
     private var pendingCardPayAmount: Int? = null
     private var pendingCashAppName: String = ""
 
-    // v2.4: Vision + Set-of-Mark + Before/After Reflector + Cross-App Deal Notebook
+    // v2.4.1: Vision + Set-of-Mark + Reflector + Cross-App Deal Notebook + Exact Q/A Resume Memory
     private var autopilotGoal: String = ""
     private var autopilotChecklist: String = ""
+    private var autopilotLastAskedQuestion: String = ""
+    private var autopilotLastUserReply: String = ""
     private val autopilotHistory = mutableListOf<String>()
     private val autopilotNotebook = mutableListOf<String>()
     private var autopilotWaitingForAnswer: Boolean = false
@@ -325,6 +327,8 @@ class BondhuEngine(private val appContext: Context) {
         autopilotJob = null
         autopilotGoal = ""
         autopilotChecklist = ""
+        autopilotLastAskedQuestion = ""
+        autopilotLastUserReply = ""
         autopilotHistory.clear()
         autopilotNotebook.clear()
         autopilotWaitingForAnswer = false
@@ -653,6 +657,8 @@ class BondhuEngine(private val appContext: Context) {
         if (!resume) {
             autopilotGoal = goal
             autopilotChecklist = "[ ] Start goal: $goal"
+            autopilotLastAskedQuestion = ""
+            autopilotLastUserReply = ""
             autopilotHistory.clear()
             autopilotNotebook.clear()
         }
@@ -663,7 +669,11 @@ class BondhuEngine(private val appContext: Context) {
             val sysPrompt = VisionAgentProtocol.buildVisionSystemPrompt()
             var lastFingerprint = ""
             var stuckCount = 0
-            var lastActionDesc = "None (first step)"
+            var lastActionDesc = if (resume && autopilotLastUserReply.isNotBlank()) {
+                "RESUMED AFTER USER REPLY -> Bondhu previously asked: \"${autopilotLastAskedQuestion.take(160)}\" | User answered: \"${autopilotLastUserReply.take(120)}\" (DO NOT repeat that question — ACT on the user's answer NOW!)"
+            } else {
+                "None (first step)"
+            }
 
             for (stepNum in 1..maxAutopilotSteps) {
                 val svc = BondhuAccessibilityService.instance
@@ -748,7 +758,7 @@ class BondhuEngine(private val appContext: Context) {
                     }
                     append("LAST_ACTION: $lastActionDesc\n")
                     if (autopilotHistory.isNotEmpty()) {
-                        append("RECENT_STEPS:\n${autopilotHistory.takeLast(6).joinToString("\n")}\n")
+                        append("RECENT_STEPS:\n${autopilotHistory.takeLast(10).joinToString("\n")}\n")
                     }
                     if (stuckNote.isNotBlank()) append(stuckNote)
                     if (visionFrame != null) {
@@ -873,6 +883,21 @@ class BondhuEngine(private val appContext: Context) {
                         AutopilotTiming.pauseSafely(1150L)
                     }
                     is VisionAction.AskUser -> {
+                        val isResumedFirstStep = autopilotLastAskedQuestion.isNotBlank() &&
+                            autopilotLastUserReply.isNotBlank() &&
+                            stepNum == 1 &&
+                            resume
+                        if (isResumedFirstStep && VisionAgentProtocol.isLikelyRepeatedQuestion(autopilotLastAskedQuestion, act.question)) {
+                            // Anti-loop safety net (100% generic!): nudge AI once to ACT instead of re-asking the same question!
+                            lastActionDesc = "BLOCKED_REPEAT_QUESTION: User already replied \"${autopilotLastUserReply.take(80)}\" to \"${autopilotLastAskedQuestion.take(80)}\". You MUST perform a concrete TAP_MARK, SCROLL, or OPEN_APP NOW — do NOT call ASK_USER with the same option again!"
+                            autopilotHistory.add("System: Blocked repeated ASK_USER after user replied \"$autopilotLastUserReply\"")
+                            autopilotLastUserReply = ""
+                            AutopilotTiming.pauseSafely(250L)
+                            continue
+                        }
+                        autopilotLastAskedQuestion = act.question
+                        autopilotLastUserReply = ""
+                        autopilotHistory.add("Bondhu asked user: \"${act.question.take(140)}\"")
                         autopilotWaitingForAnswer = true
                         _ui.update { it.copy(activeTaskSummary = "") }
                         logsStore.logActivity("S$stepNum ASK_USER: ${act.question.take(70)}", "VISION")
@@ -882,6 +907,8 @@ class BondhuEngine(private val appContext: Context) {
                     is VisionAction.Done -> {
                         autopilotGoal = ""
                         autopilotChecklist = ""
+                        autopilotLastAskedQuestion = ""
+                        autopilotLastUserReply = ""
                         autopilotHistory.clear()
                         autopilotNotebook.clear()
                         autopilotWaitingForAnswer = false
@@ -1227,7 +1254,8 @@ class BondhuEngine(private val appContext: Context) {
                     return@launch
                 }
                 autopilotWaitingForAnswer = false
-                autopilotHistory.add("User answered: $trimmed")
+                autopilotLastUserReply = trimmed
+                autopilotHistory.add("User answered: \"$trimmed\"")
                 startAutopilotLoop(autopilotGoal, resume = true)
                 return@launch
             }
@@ -1296,10 +1324,9 @@ class BondhuEngine(private val appContext: Context) {
                 offlineCmd !is OfflineCommand.PlayYouTube
 
             if (isComplexGoal || isAlsoExplicitMultiStep) {
-                val goalText = if (localEnglish != null && localEnglish.lowercase() != trimmed.lowercase()) {
-                    "$trimmed (meaning: $localEnglish)"
-                } else trimmed
-                startAutopilotLoop(goalText, resume = false)
+                // v2.4.1: Do NOT append garbled ML Kit translations ("stomach square"!) to Vision Agent!
+                // Gemini Vision understands noisy Bengali/Banglish speech directly much better than offline ML Kit.
+                startAutopilotLoop(trimmed, resume = false)
                 return@launch
             }
 
