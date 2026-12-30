@@ -440,6 +440,24 @@ private fun GeneralSettingsTab(
                 colors = SwitchDefaults.colors(checkedTrackColor = BondhuColors.CalmTeal)
             )
         }
+        var capText by remember { mutableStateOf(engine.prefs.maxPaymentLimitRs.toString()) }
+        Spacer(modifier = Modifier.height(4.dp))
+        OutlinedTextField(
+            value = capText,
+            onValueChange = { next ->
+                val digits = next.filter { it.isDigit() }.take(6)
+                capText = digits
+                digits.toIntOrNull()?.let { engine.prefs.maxPaymentLimitRs = it }
+            },
+            label = { Text("Max Auto-Fill Payment Limit (₹)") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth()
+        )
+        Text(
+            "Phase 4 Safety: Official apps only • Card stays 100% offline • No auto-retry • COD fee warnings • OTP always asks first.",
+            style = MaterialTheme.typography.labelMedium,
+            color = BondhuColors.MutedInk
+        )
     }
 
     SectionCard("App Updates (In-App)") {

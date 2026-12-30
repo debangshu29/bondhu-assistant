@@ -26,6 +26,11 @@ sealed class OfflineCommand {
     data class CheckScam(val text: String) : OfflineCommand()
     data object FillForm : OfflineCommand()
     data class AlertFamily(val reason: String) : OfflineCommand()
+    data class SmartAppSearch(val appName: String, val query: String) : OfflineCommand()
+    data object CheckCheckoutFees : OfflineCommand()
+    data class PayWithCard(val cardHint: String) : OfflineCommand()
+    data object PayWithCash : OfflineCommand()
+    data class BillOrServiceShortcut(val category: String) : OfflineCommand()
     data object CallFamily : OfflineCommand()
     data object CallNextFamily : OfflineCommand()
     data class CallContactByName(val query: String) : OfflineCommand()
@@ -67,6 +72,49 @@ object OfflineIntentMatcher {
         // Cancel / stop commands (checked first!)
         if (t in setOf("stop", "cancel", "no", "থামো", "থাম", "বন্ধ করো", "বাদ দাও", "না থাক", "থাক")) {
             return OfflineCommand.StopSpeakingOrCancel
+        }
+
+        // Phase 4: Checkout fee check, Cash vs Card payment, Bills & Gas/Cab shortcuts
+        if (hasAny(t, "check fee", "check fees", "cod fee", "cash fee", "extra fee", "checkout check", "ক্যাশ ফি", "কত ফি")) {
+            return OfflineCommand.CheckCheckoutFees
+        }
+        if (hasAny(t, "pay with cash", "pay by cash", "pay via cash", "cash on delivery", "pay on delivery", "choose cash", "ক্যাশে দাও", "ক্যাশ অন ডেলিভারি") || t == "cod") {
+            return OfflineCommand.PayWithCash
+        }
+        if (hasAny(t, "pay with card", "pay by card", "pay via card", "use card", "credit card pay", "debit card pay", "কার্ডে পেমেন্ট", "কার্ড দিয়ে দাও", "কার্ডে দাও")) {
+            val hint = raw.replace(Regex("""(?i)(pay\s+with|pay\s+by|pay\s+via|use|the|card|কার্ডে|পেমেন্ট|দিয়ে|দাও)"""), " ").trim()
+            return OfflineCommand.PayWithCard(hint)
+        }
+        if (hasAny(t, "book gas", "gas cylinder", "order gas", "indane gas", "hp gas", "bharatgas", "গ্যাস বুক", "সিলিন্ডার")) {
+            return OfflineCommand.BillOrServiceShortcut("GAS")
+        }
+        if (hasAny(t, "electricity bill", "electric bill", "power bill", "cesc bill", "wbsedcl", "ইলেকট্রিসিটি বিল", "কারেন্ট বিল", "বিদ্যুৎ বিল")) {
+            return OfflineCommand.BillOrServiceShortcut("ELECTRICITY")
+        }
+        if (hasAny(t, "mobile recharge", "phone recharge", "recharge mobile", "মোবাইল রিচার্জ", "রিচার্জ")) {
+            return OfflineCommand.BillOrServiceShortcut("RECHARGE")
+        }
+        if (hasAny(t, "credit card bill", "pay credit card", "ক্রেডিট কার্ড বিল")) {
+            return OfflineCommand.BillOrServiceShortcut("CREDIT_CARD_BILL")
+        }
+        if (hasAny(t, "book cab", "book a cab", "book uber", "book ola", "book auto", "ক্যাব বুক", "গাড়ি ডাকো")) {
+            return OfflineCommand.BillOrServiceShortcut("CAB")
+        }
+
+        // Phase 4: Smart visible in-app search ("open amazon and search laptop", "search cheapest biryani on zomato")
+        Regex("""(?i)^(?:open|launch)\s+([a-zA-Z0-9 .]+?)\s+(?:and\s+)?(?:search|find|look\s+for)\s+(?:for\s+)?(?:me\s+)?(?:the\s+)?(.+)$""").find(raw)?.let { m ->
+            val app = m.groupValues[1].trim()
+            val q = m.groupValues[2].trim()
+            if (app.isNotBlank() && q.isNotBlank() && !app.equals("youtube", ignoreCase = true)) {
+                return OfflineCommand.SmartAppSearch(app, q)
+            }
+        }
+        Regex("""(?i)^(?:search|find)\s+(?:for\s+)?(?:the\s+)?(.+?)\s+(?:on|in)\s+([a-zA-Z0-9 .]+)$""").find(raw)?.let { m ->
+            val q = m.groupValues[1].trim()
+            val app = m.groupValues[2].trim()
+            if (app.isNotBlank() && q.isNotBlank() && !app.equals("youtube", ignoreCase = true)) {
+                return OfflineCommand.SmartAppSearch(app, q)
+            }
         }
 
         // Phase 3: Scam check, Safe Vault Form-Filling, and Family Alert

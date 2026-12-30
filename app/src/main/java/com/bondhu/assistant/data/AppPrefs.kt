@@ -49,6 +49,11 @@ class AppPrefs(context: Context) {
         get() = prefs.getBoolean(KEY_USE_GROQ_WHISPER, true)
         set(value) = prefs.edit().putBoolean(KEY_USE_GROQ_WHISPER, value).apply()
 
+    // Phase 4: Max allowed auto-filled card payment in INR (default ₹5,000)
+    var maxPaymentLimitRs: Int
+        get() = prefs.getInt(KEY_MAX_PAYMENT_RS, 5000).coerceIn(100, 100000)
+        set(value) = prefs.edit().putInt(KEY_MAX_PAYMENT_RS, value.coerceIn(100, 100000)).apply()
+
     var emergencyContactName: String
         get() = prefs.getString(KEY_EMERGENCY_NAME, "Family") ?: "Family"
         set(value) = prefs.edit().putString(KEY_EMERGENCY_NAME, value).apply()
@@ -76,6 +81,7 @@ class AppPrefs(context: Context) {
         private const val KEY_UPDATE_URL = "update_manifest_url"
         private const val KEY_AUTO_ANNOUNCE = "auto_announce_messages"
         private const val KEY_USE_GROQ_WHISPER = "use_groq_whisper"
+        private const val KEY_MAX_PAYMENT_RS = "max_payment_limit_rs"
         const val DEFAULT_UPDATE_URL =
             "https://raw.githubusercontent.com/debangshu29/bondhu-assistant/updates/update.json"
         private const val KEY_EMERGENCY_NAME = "emergency_name"

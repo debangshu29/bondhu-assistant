@@ -1,12 +1,17 @@
 package com.bondhu.assistant
 
 import com.bondhu.assistant.actions.BilingualConfirm
+import com.bondhu.assistant.actions.CheckoutFeeInspector
 import com.bondhu.assistant.actions.ConfirmChoice
 import com.bondhu.assistant.actions.ContactsHelper
 import com.bondhu.assistant.actions.OfflineCommand
 import com.bondhu.assistant.actions.OfflineIntentMatcher
+import com.bondhu.assistant.actions.SafeCardPaymentEngine
+import com.bondhu.assistant.actions.SmartSearchAssistant
 import com.bondhu.assistant.actions.VaultFormFiller
+import com.bondhu.assistant.model.VaultCard
 import com.bondhu.assistant.model.VaultEntry
+import com.bondhu.assistant.privacy.OfficialSourceWhitelist
 import com.bondhu.assistant.privacy.PrivacyGatekeeper
 import com.bondhu.assistant.privacy.ScamLevel
 import com.bondhu.assistant.privacy.ScamShield
@@ -258,5 +263,84 @@ class OfflineIntentAndPhoneticTest {
         assertTrue(OfflineIntentMatcher.match("alert family") is OfflineCommand.AlertFamily)
         assertTrue(OfflineIntentMatcher.match("is this a scam") is OfflineCommand.CheckScam)
         assertTrue(OfflineIntentMatcher.match("এটা কি স্ক্যাম") is OfflineCommand.CheckScam)
+    }
+
+    @Test
+    fun phase4WhitelistFeesSmartSearchAndCardSafety() {
+        // 1. Official-source whitelist
+        assertTrue(OfficialSourceWhitelist.isTrustedPackageForPayment("in.amazon.mShop.android.shopping"))
+        assertTrue(OfficialSourceWhitelist.isTrustedPackageForPayment("com.application.zomato"))
+        assertTrue(OfficialSourceWhitelist.isTrustedPackageForPayment("cx.indianoil.in"))
+        assertTrue(OfficialSourceWhitelist.isTrustedPackageForPayment("com.cesc.app"))
+        assertTrue(!OfficialSourceWhitelist.isTrustedPackageForPayment("com.fake.shadyapp"))
+        assertTrue(!OfficialSourceWhitelist.isTrustedPackageForPayment("com.phonepe.app"))
+        assertTrue(OfficialSourceWhitelist.isTrustedUrl("https://www.amazon.in/checkout"))
+        assertTrue(OfficialSourceWhitelist.isTrustedUrl("https://cesc.co.in/bill"))
+        assertTrue(!OfficialSourceWhitelist.isTrustedUrl("https://amazon-kyc-refund.xyz/pay"))
+
+        // 2. Checkout fee inspector detects COD / cash handling fees
+        val feeReport = CheckoutFeeInspector.inspect("Order Total ₹459\nCash handling fee ₹15\nCash on delivery\nCredit Card")
+        assertEquals(459, feeReport.totalAmountRs)
+        assertEquals(15, feeReport.codExtraFeeRs)
+        assertTrue(feeReport.hasExtraCashFee)
+        assertTrue(feeReport.hasCashOption)
+        assertTrue(feeReport.hasCardOption)
+        assertTrue(feeReport.buildWarningMessage("Amazon").contains("₹15"))
+
+        val noFeeReport = CheckoutFeeInspector.inspect("Grand Total ₹299\nCash on delivery")
+        assertEquals(299, noFeeReport.totalAmountRs)
+        assertTrue(!noFeeReport.hasExtraCashFee)
+
+        // 3. Smart pre-search clarification & filtering
+        val broadLaptop = SmartSearchAssistant.buildPlan("Amazon", "laptop")
+        assertTrue(broadLaptop.needsClarification)
+        assertTrue(SmartSearchAssistant.isGenericContinueAnswer("no just search"))
+        assertTrue(!SmartSearchAssistant.isGenericContinueAnswer("HP under 40000"))
+
+        val filteredBiryani = SmartSearchAssistant.buildPlan("Zomato", "cheapest biryani 4+ rating")
+        assertTrue(!filteredBiryani.needsClarification)
+        assertTrue(filteredBiryani.wantsCheapest)
+        assertEquals(4.0f, filteredBiryani.minRating)
+        assertTrue(filteredBiryani.searchText.lowercase().contains("biryani"))
+
+        // 4. Safe on-device card payment gates
+        SafeCardPaymentEngine.resetRetryGuardForTest()
+        val card = VaultCard("c1", "Home HDFC", "HDFC", "DEBIT", "Ramesh Ghosh", "4242424242421234", "08/29", "456")
+        assertTrue(SafeCardPaymentEngine.maskedCardSummary(card).contains("1234"))
+        assertTrue(!SafeCardPaymentEngine.maskedCardSummary(card).contains("42424242"))
+        assertTrue(SafeCardPaymentEngine.checkSafetyGate("com.fake.app", 500, 5000) != null)
+        assertTrue(SafeCardPaymentEngine.checkSafetyGate("in.amazon.mShop.android.shopping", 8500, 5000) != null)
+        assertEquals(null, SafeCardPaymentEngine.checkSafetyGate("in.amazon.mShop.android.shopping", 1200, 5000, nowMs = 1000L))
+        SafeCardPaymentEngine.recordAttempt("in.amazon.mShop.android.shopping", 1200, nowMs = 1000L)
+        // Duplicate retry within 3 minutes MUST be blocked!
+        assertTrue(SafeCardPaymentEngine.checkSafetyGate("in.amazon.mShop.android.shopping", 1200, 5000, nowMs = 20_000L) != null)
+        // After 3 minutes, allowed again
+        assertEquals(null, SafeCardPaymentEngine.checkSafetyGate("in.amazon.mShop.android.shopping", 1200, 5000, nowMs = 200_000L))
+
+        // 5. Phase 4 voice intents
+        val s1 = OfflineIntentMatcher.match("open amazon and search laptop") as OfflineCommand.SmartAppSearch
+        assertEquals("amazon", s1.appName.lowercase())
+        assertEquals("laptop", s1.query.lowercase())
+        val s2 = OfflineIntentMatcher.match("search cheapest biryani 4+ rating on zomato") as OfflineCommand.SmartAppSearch
+        assertEquals("zomato", s2.appName.lowercase())
+        assertEquals(OfflineCommand.CheckCheckoutFees, OfflineIntentMatcher.match("check fees"))
+        assertEquals(OfflineCommand.PayWithCash, OfflineIntentMatcher.match("pay via cash"))
+        assertTrue(OfflineIntentMatcher.match("pay with card") is OfflineCommand.PayWithCard)
+        assertEquals(OfflineCommand.BillOrServiceShortcut("GAS"), OfflineIntentMatcher.match("book gas cylinder"))
+        assertEquals(OfflineCommand.BillOrServiceShortcut("ELECTRICITY"), OfflineIntentMatcher.match("electricity bill"))
+        assertEquals(OfflineCommand.BillOrServiceShortcut("RECHARGE"), OfflineIntentMatcher.match("mobile recharge"))
+        assertEquals(OfflineCommand.BillOrServiceShortcut("CAB"), OfflineIntentMatcher.match("book a cab"))
+
+        // 6. PrivacyGatekeeper full redaction regression audit
+        val scrubbed = PrivacyGatekeeper.sanitizeForCloud(
+            "My card is 4242 4242 4242 1234, Aadhaar 1234 5678 9012, PAN ABCDE1234F, phone 9876543210, otp is 482910",
+            emptyList()
+        )
+        assertTrue(!scrubbed.sanitizedText.contains("4242"))
+        assertTrue(!scrubbed.sanitizedText.contains("9012"))
+        assertTrue(!scrubbed.sanitizedText.contains("ABCDE1234F"))
+        assertTrue(!scrubbed.sanitizedText.contains("9876543210"))
+        assertTrue(!scrubbed.sanitizedText.contains("482910"))
+        assertTrue(scrubbed.redactionCount >= 5)
     }
 }

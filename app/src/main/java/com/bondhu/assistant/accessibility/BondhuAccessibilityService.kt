@@ -19,6 +19,7 @@ enum class PendingGoalType {
     YT_PLAY_FIRST,
     YT_PLAY_ORDINAL,
     CAMERA_TAKE_PHOTO,
+    VISIBLE_IN_APP_SEARCH,
     FILL_AND_SUBMIT_OTP
 }
 
@@ -172,6 +173,21 @@ class BondhuAccessibilityService : AccessibilityService() {
                 }
             }
 
+            PendingGoalType.VISIBLE_IN_APP_SEARCH -> {
+                // Only run on non-blocked apps; visibly taps Search -> types query -> submits!
+                if (pkg == packageName || pkg == "com.android.systemui") return
+                val q = goal.payload.trim()
+                if (q.isBlank()) {
+                    activeGoal = null
+                    return
+                }
+                val done = tryVisibleSearch(root, q)
+                if (done) {
+                    activeGoal = null
+                    lastActionMs = now
+                }
+            }
+
             PendingGoalType.FILL_AND_SUBMIT_OTP -> {
                 val otp = goal.payload
                 if (otp.isBlank()) {
@@ -218,6 +234,94 @@ class BondhuAccessibilityService : AccessibilityService() {
 
     fun getActiveAppPackage(): String {
         return getTargetAppRoot()?.packageName?.toString().orEmpty()
+    }
+
+    /**
+     * Reads visible elements & raw text STRICTLY ON-DEVICE IN RAM (never sent to AI!).
+     * Used exclusively by Phase 4 CheckoutFeeInspector and SafeCardPaymentEngine.
+     */
+    fun captureLocalOnlyScreenElements(): Pair<String, List<ScreenElement>>? {
+        val root = getTargetAppRoot() ?: return null
+        val pkg = root.packageName?.toString().orEmpty()
+        if (pkg.isBlank() || PrivacyGatekeeper.isBlockedPackage(pkg)) return null
+
+        val collected = mutableListOf<ScreenElement>()
+        val rect = Rect()
+        val q = ArrayDeque<AccessibilityNodeInfo>()
+        q.add(root)
+        var visited = 0
+        while (q.isNotEmpty() && visited < 460 && collected.size < 60) {
+            val n = q.removeFirst()
+            visited++
+            val label = buildString {
+                n.hintText?.let { if (it.isNotBlank()) append(it).append(' ') }
+                n.contentDescription?.let { if (it.isNotBlank()) append(it).append(' ') }
+                n.text?.let { if (it.isNotBlank()) append(it) }
+            }.trim().take(120)
+            if (n.isVisibleToUser && (n.isEditable || n.isClickable || label.isNotBlank())) {
+                n.getBoundsInScreen(rect)
+                collected.add(
+                    ScreenElement(
+                        index = collected.size + 1,
+                        role = if (n.isEditable) "input" else if (n.isClickable) "btn" else "text",
+                        label = label,
+                        bounds = Rect(rect),
+                        isEditable = n.isEditable,
+                        isScrollable = n.isScrollable,
+                        nodeRef = n
+                    )
+                )
+            }
+            for (i in 0 until n.childCount) n.getChild(i)?.let { q.add(it) }
+        }
+        lastCapturedElements = collected
+        lastCapturedPackage = pkg
+        return pkg to collected
+    }
+
+    private fun tryVisibleSearch(root: AccessibilityNodeInfo, query: String): Boolean {
+        val q = ArrayDeque<AccessibilityNodeInfo>()
+        q.add(root)
+        var firstEditable: AccessibilityNodeInfo? = null
+        var searchTrigger: AccessibilityNodeInfo? = null
+        while (q.isNotEmpty()) {
+            val n = q.removeFirst()
+            if (!n.isVisibleToUser) continue
+            val desc = (n.hintText?.toString().orEmpty() + " " + n.contentDescription?.toString().orEmpty() + " " + n.text?.toString().orEmpty()).lowercase()
+            if (n.isEditable && (desc.contains("search") || desc.contains("find") || desc.contains("dish") || desc.contains("product") || desc.contains("restaurant") || desc.contains("item"))) {
+                firstEditable = n
+                break
+            }
+            if (n.isEditable && firstEditable == null) {
+                firstEditable = n
+            }
+            if (searchTrigger == null && n.isClickable && (desc.contains("search") || desc.contains("find"))) {
+                searchTrigger = n
+            }
+            for (i in 0 until n.childCount) n.getChild(i)?.let { q.add(it) }
+        }
+        if (firstEditable != null) {
+            firstEditable.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+            val args = Bundle().apply {
+                putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, query)
+            }
+            val typed = firstEditable.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+            if (typed) {
+                // Submit via Android IME Enter / Search action!
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+                    firstEditable.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
+                }
+                return true
+            }
+        }
+        if (searchTrigger != null) {
+            val r = Rect()
+            searchTrigger.getBoundsInScreen(r)
+            tapNodeOrGesture(searchTrigger, r)
+            // Keep goal armed so once the real search bar opens, the next event types the query!
+            return false
+        }
+        return false
     }
 
     fun captureScreenMap(): ScreenSnapshot? {
