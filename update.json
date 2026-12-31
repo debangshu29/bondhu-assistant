@@ -1,0 +1,7 @@
+{
+    "apkUrl":  "https://raw.githubusercontent.com/debangshu29/bondhu-assistant/updates/bondhu-latest.apk?v=43",
+    "sha256":  "f312195d55809cbcf2585c3c03d6619971c2d8cb1e01d125fe0c3931b21297cc",
+    "versionCode":  43,
+    "versionName":  "4.3.1-release",
+    "notes":  "v4.3.1-release (build 43): CRITICAL safety fix! Stops stale approval from placing a COD order when you ask to pay by card (strict ADD_TO_CART/RISKY/FINAL_ORDER gates + hard Place Order lock). Also deduplicates repeated labels (\u0027Add to cart Add to cart\u0027 -\u003e \u0027Add to cart\u0027), speaks warm pure Bengali, and checks payment method + fresh Bill Breakdown after every cart change. 43/43 tests pass (1.99 MB, ~29 MB RAM)."
+}
