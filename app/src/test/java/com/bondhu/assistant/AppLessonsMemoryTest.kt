@@ -1,5 +1,6 @@
 package com.bondhu.assistant
 
+import com.bondhu.assistant.accessibility.AccessibilityNodeActions
 import com.bondhu.assistant.core.AppLessonsMemory
 import com.bondhu.assistant.vision.VisionAgentProtocol
 import org.junit.Assert.assertEquals
@@ -60,5 +61,29 @@ class AppLessonsMemoryTest {
         """.trimIndent()
         val decision = VisionAgentProtocol.parseDecision(json)
         assertEquals("Zomato promo popup requires tapping top-right cross button", decision.lesson)
+    }
+
+    @Test
+    fun v431CodSafetyLockPaymentMethodDedupeAndBengaliSpeechRules() {
+        // Exact real-phone bug from 31 Dec 10:46 AM log!
+        assertTrue(VisionAgentProtocol.isPaymentMethodChangeRequest("আমি কাডে পেমেন্ট করো"))
+        assertTrue(VisionAgentProtocol.isPaymentMethodChangeRequest("change payment to card"))
+        assertTrue(VisionAgentProtocol.isPaymentMethodChangeRequest("কার্ডে পেমেন্ট করব"))
+        assertFalse(VisionAgentProtocol.isPaymentMethodChangeRequest("হ্যাঁ অর্ডার করুন"))
+
+        assertTrue(VisionAgentProtocol.isFinalOrderConfirmationLabel("Place Order"))
+        assertTrue(VisionAgentProtocol.isFinalOrderConfirmationLabel("Confirm Cash On Delivery Order"))
+        assertTrue(VisionAgentProtocol.isFinalOrderConfirmationLabel("Confirm order"))
+        assertFalse(VisionAgentProtocol.isFinalOrderConfirmationLabel("Add to cart"))
+
+        assertEquals("Add to cart", AccessibilityNodeActions.dedupeRepeatedLabel("Add to cart Add to cart"))
+        assertEquals("Pay ₹144", AccessibilityNodeActions.dedupeRepeatedLabel("Pay ₹144 Pay ₹144"))
+        assertEquals("Confirm order", AccessibilityNodeActions.dedupeRepeatedLabel("Confirm order Confirm order"))
+        assertEquals("Place Order", AccessibilityNodeActions.dedupeRepeatedLabel("Place Order Place Order"))
+
+        val prompt = VisionAgentProtocol.buildVisionSystemPrompt()
+        assertTrue(prompt.contains("PURE BENGALI OUTPUT", ignoreCase = true))
+        assertTrue(prompt.contains("PAYMENT METHOD CHECK", ignoreCase = true))
+        assertTrue(prompt.contains("Change payment", ignoreCase = true))
     }
 }

@@ -97,6 +97,25 @@ object VisionAgentProtocol {
         ).any { low.contains(it) }
     }
 
+    /** Detects user requests to change payment method (e.g. "আমি কাডে পেমেন্ট করো", "pay by card", "change payment"). */
+    fun isPaymentMethodChangeRequest(reply: String): Boolean {
+        val low = reply.trim().lowercase()
+        return listOf(
+            "pay by card", "via card", "use card", "debit card", "credit card", "change payment",
+            "payment method", "switch payment", "pay online", "change to card", "pay with card",
+            "কার্ডে", "কাডে", "কার্ড দিয়ে", "কাড দিয়ে", "পেমেন্ট বদলাও", "অন্য পেমেন্ট", "কার্ড পেমেন্ট", "ক্যাশ না"
+        ).any { low.contains(it) }
+    }
+
+    /** Detects irreversible final order placement buttons (NEVER auto-tap unless user confirmed THIS exact final order!). */
+    fun isFinalOrderConfirmationLabel(label: String): Boolean {
+        val low = label.trim().lowercase()
+        return listOf(
+            "place order", "confirm order", "confirm cash on delivery", "confirm cod",
+            "complete order", "order now", "confirm & pay", "confirm and pay"
+        ).any { low.contains(it) }
+    }
+
     /** Detects "Add" / "Add to cart" taps so Bondhu NEVER silently adds items without permission! */
     fun isAddToCartAction(label: String, reason: String): Boolean {
         val l = label.trim().lowercase()
@@ -202,10 +221,13 @@ object VisionAgentProtocol {
         - DEEP COMPARE & COUPONS: Apply Sort/Filter first, scroll 2-4 screens, save candidates in "note", check Cart/View Coupons for real final price; for cross-app comparisons check 2-4 installed apps in NOTEBOOK then present winners via ASK_USER.
         - INDIAN CART FEES, BILL BREAKDOWN & BLACK PRICE RULE:
           1) Always read the **normal BOLD BLACK price** as the true item price! NEVER use yellow/highlighted conditional offer prices (e.g., "₹49 on orders above ₹199", "Bank Offer", "Unlock at ₹X", "Member price") as the item price — mention conditional yellow offers separately with their unlock amount!
-          2) Whenever checking a cart/checkout (Flipkart, Zomato, Swiggy, Blinkit, Zepto, Amazon, etc.), ALWAYS scroll/expand "Bill Details" / "Price Breakdown" and tell the user the FULL breakdown before asking to pay: Item Total + Handling/Small-Cart Fee + Delivery Fee + Platform Fee + GST/Tax − Discount/Coupon = **Final Payable ₹**. Also suggest adding ₹X more to waive small-cart fee OR checking another app!
+          2) Whenever checking a cart/checkout OR right AFTER any cart change (+, −, add, remove), NEVER sum item prices in your head! ALWAYS scroll/expand "Bill Details" / "Price Breakdown" and tell the user the FULL breakdown before asking to pay: Item Total + Handling/Small-Cart Fee + Delivery Fee + Platform Fee + GST/Tax − Discount/Coupon = **Final Payable ₹**. Suggest adding ₹X more to waive small-cart fee OR checking another app!
+        - PAYMENT METHOD CHECK (ALL APPS — CRITICAL!): Before tapping "Place Order" / "Pay" / "Confirm Order", ALWAYS read the selected payment method right beside/above that button (Cash / COD / UPI / Card). If the user asked to **pay by Card** or **change payment method**, **NEVER tap Place Order on Cash!** Tap **"Change" / "Change payment" / payment selector arrow** first!
+        - CART QUANTITY (+ / −): When removing/changing item quantity, tap − / trash once, wait 1–2s, and verify the updated cart item count and real payable ₹ bill before replying.
         - IN-APP BACK ARROW / CLOSE ×: On Zomato, Swiggy, and Flipkart modals or bottom sheets, system BACK often fails — tap visible top-left Back arrow (←) or Close (× / Dismiss) marks directly instead of giving up!
         - NEVER ADD WITHOUT ASKING: NEVER tap "Add" / "Add to Cart" or pick an item over the user's stated ₹ budget without calling ASK_USER with the exact item name, size, and ₹ price first!
-        - NO LOOPS & MEMORY: Read CONVERSATION_MEMORY, RECENT_CANDIDATES_REMEMBERED, LAST_ACTION, and RECENT_STEPS carefully to resolve "it", "that", "second one", "same item", or "check another app"! After user says Yes/হ্যাঁ, ACT immediately (never repeat the same question!). If user asks to see more options, scroll/search broader. Follow USER_LANGUAGE_PREF ("en" -> English; otherwise warm simple Bengali). Pure general questions -> answer directly via DONE.
+        - PURE BENGALI OUTPUT: When USER_LANGUAGE_PREF is "bn_en" or "bn_only", ALWAYS write ALL ASK_USER & DONE messages in warm, simple Bengali script (use "হ্যাঁ বা না বলুন", "কার্টে যোগ করব?", NOT English jargon like "Add to cart" or "Yes/No"!). Only use English when USER_LANGUAGE_PREF is "en".
+        - NO LOOPS & MEMORY: Read CONVERSATION_MEMORY, RECENT_CANDIDATES_REMEMBERED, LAST_ACTION, and RECENT_STEPS carefully to resolve "it", "that", "second one", "same item", or "check another app"! After user says Yes/হ্যাঁ, ACT immediately (never repeat the same question!). If user asks to see more options, scroll/search broader. Pure general questions -> answer directly via DONE.
     """.trimIndent()
 
     /** Generic anti-loop detector (zero hardcoded names!): catches AI re-asking the same question after a user reply. */

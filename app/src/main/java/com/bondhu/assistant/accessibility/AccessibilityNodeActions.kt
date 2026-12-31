@@ -70,35 +70,61 @@ internal object AccessibilityNodeActions {
         return focusedInput ?: searchInput ?: anyInput
     }
 
+    /**
+     * Collapses repeated accessibility text (e.g. "Add to cart Add to cart" -> "Add to cart",
+     * "Pay ₹144 Pay ₹144" -> "Pay ₹144") so Bondhu never stutters button names aloud.
+     */
+    fun dedupeRepeatedLabel(raw: String): String {
+        val clean = raw.replace(Regex("\\s+"), " ").trim()
+        if (clean.isEmpty()) return clean
+        val words = clean.split(" ")
+        if (words.size >= 2 && words.size % 2 == 0) {
+            val half = words.size / 2
+            val first = words.subList(0, half).joinToString(" ")
+            val second = words.subList(half, words.size).joinToString(" ")
+            if (first.equals(second, ignoreCase = true)) return first
+        }
+        return clean
+    }
+
     fun collectRichLabel(node: AccessibilityNodeInfo): String {
-        val sb = StringBuilder()
+        val seen = linkedSetOf<String>()
         val stack = ArrayDeque<AccessibilityNodeInfo>()
         stack.add(node)
         var visited = 0
-        while (stack.isNotEmpty() && visited < 40) {
+        var totalLen = 0
+        while (stack.isNotEmpty() && visited < 40 && totalLen < 160) {
             val cur = stack.removeFirst()
             visited++
-            cur.hintText?.let { if (it.isNotBlank() && sb.length < 160) sb.append(it).append(' ') }
-            cur.contentDescription?.let { if (it.isNotBlank() && sb.length < 160) sb.append(it).append(' ') }
-            cur.text?.let { if (it.isNotBlank() && sb.length < 160) sb.append(it).append(' ') }
+            listOf(cur.hintText, cur.contentDescription, cur.text).forEach { cs ->
+                val part = cs?.toString()?.replace(Regex("\\s+"), " ")?.trim().orEmpty()
+                if (part.isNotBlank() && seen.none { it.equals(part, ignoreCase = true) }) {
+                    seen.add(part)
+                    totalLen += part.length + 1
+                }
+            }
             for (i in 0 until cur.childCount) cur.getChild(i)?.let { stack.add(it) }
         }
-        return sb.toString().replace(Regex("\\s+"), " ").trim()
+        return dedupeRepeatedLabel(seen.joinToString(" "))
     }
 
     fun collectSubtreeLabel(node: AccessibilityNodeInfo): String {
-        val sb = StringBuilder()
+        val seen = linkedSetOf<String>()
         val stack = ArrayDeque<AccessibilityNodeInfo>()
         stack.add(node)
         var visited = 0
         while (stack.isNotEmpty() && visited < 28) {
             val cur = stack.removeFirst()
             visited++
-            cur.contentDescription?.let { if (it.isNotBlank()) sb.append(it).append(' ') }
-            cur.text?.let { if (it.isNotBlank()) sb.append(it).append(' ') }
+            listOf(cur.contentDescription, cur.text).forEach { cs ->
+                val part = cs?.toString()?.replace(Regex("\\s+"), " ")?.trim().orEmpty()
+                if (part.isNotBlank() && seen.none { it.equals(part, ignoreCase = true) }) {
+                    seen.add(part)
+                }
+            }
             for (i in 0 until cur.childCount) cur.getChild(i)?.let { stack.add(it) }
         }
-        return sb.toString().trim()
+        return dedupeRepeatedLabel(seen.joinToString(" "))
     }
 
     fun clickCameraShutter(service: AccessibilityService, root: AccessibilityNodeInfo, pkg: String): Boolean {

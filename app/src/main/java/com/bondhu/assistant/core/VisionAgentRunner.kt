@@ -39,10 +39,15 @@ internal class VisionAgentRunner(
     private val onClearSummary: () -> Unit,
     private val respond: (String, Boolean) -> Unit
 ) {
+    private enum class GateKind { NONE, ADD_TO_CART, RISKY_ACTION, FINAL_ORDER }
+
     var goal: String = ""
     var waitingForAnswer: Boolean = false
     var addApproved: Boolean = false
     var riskyApproved: Boolean = false
+    var finalOrderApproved: Boolean = false
+    private var pendingGateKind: GateKind = GateKind.NONE
+    private var wantsCardOrPaymentChange: Boolean = false
 
     private var checklist: String = ""
     private var lastAskedQuestion: String = ""
@@ -64,6 +69,9 @@ internal class VisionAgentRunner(
         lastUserReply = ""
         addApproved = false
         riskyApproved = false
+        finalOrderApproved = false
+        pendingGateKind = GateKind.NONE
+        wantsCardOrPaymentChange = false
         waitingForAnswer = false
         history.clear()
         notebook.clear()
@@ -77,12 +85,24 @@ internal class VisionAgentRunner(
     fun recordUserReply(reply: String) {
         waitingForAnswer = false
         lastUserReply = reply
-        if (VisionAgentProtocol.isExplicitAddApproval(reply)) {
-            addApproved = true
+        // CRITICAL SAFETY FIX (v4.3.1): ALWAYS clear ALL previous approvals first so approving
+        // "Add cream roll" can NEVER leak into silently approving "Place Order" / COD later!
+        addApproved = false
+        riskyApproved = false
+        finalOrderApproved = false
+
+        val askedChangePayment = VisionAgentProtocol.isPaymentMethodChangeRequest(reply)
+        if (askedChangePayment) {
+            wantsCardOrPaymentChange = true
         }
-        if (VisionAgentProtocol.isExplicitYesApproval(reply)) {
-            riskyApproved = true
+        val approved = !askedChangePayment && VisionAgentProtocol.isExplicitYesApproval(reply)
+        when (pendingGateKind) {
+            GateKind.ADD_TO_CART -> if (!askedChangePayment && VisionAgentProtocol.isExplicitAddApproval(reply)) addApproved = true
+            GateKind.RISKY_ACTION -> if (approved) riskyApproved = true
+            GateKind.FINAL_ORDER -> if (approved) finalOrderApproved = true
+            GateKind.NONE -> { /* do NOT pre-arm any approval when no gate was asked! */ }
         }
+        pendingGateKind = GateKind.NONE
         if (AppLessonsMemory.isUserCorrection(reply) && lastAskedQuestion.isNotBlank()) {
             val pkg = BondhuAccessibilityService.instance?.getActiveAppPackage().orEmpty().ifBlank { "global" }
             appLessons.recordLesson(
@@ -105,6 +125,9 @@ internal class VisionAgentRunner(
             lastUserReply = ""
             addApproved = false
             riskyApproved = false
+            finalOrderApproved = false
+            pendingGateKind = GateKind.NONE
+            wantsCardOrPaymentChange = false
             history.clear()
             notebook.clear()
         }
@@ -222,7 +245,10 @@ internal class VisionAgentRunner(
                         append(notebook.takeLast(18).joinToString("\n") { "- $it" })
                         append("\n")
                     }
-                    append("LAST_ACTION: $lastActionDesc\n")
+                    if (wantsCardOrPaymentChange) {
+                        append("CRITICAL_USER_PAYMENT_INTENT: User asked to CHANGE PAYMENT / PAY BY CARD — DO NOT tap Place Order on Cash/COD! Tap 'Change payment' / payment method selector FIRST!\n")
+                    }
+                    if (lastActionDesc.isNotBlank()) append("LAST_ACTION: $lastActionDesc\n")
                     if (history.isNotEmpty()) {
                         append("RECENT_STEPS:\n${history.takeLast(10).joinToString("\n")}\n")
                     }
@@ -287,42 +313,68 @@ internal class VisionAgentRunner(
                     }
                     is VisionAction.TapMark -> {
                         val el = svc.getElementByIndex(act.mark)
-                        val label = el?.label.orEmpty().ifBlank { act.reason }
+                        val rawLabel = el?.label.orEmpty().ifBlank { act.reason }
+                        val label = com.bondhu.assistant.accessibility.AccessibilityNodeActions.dedupeRepeatedLabel(rawLabel)
+                        val isFinalOrder = VisionAgentProtocol.isFinalOrderConfirmationLabel(label) ||
+                            VisionAgentProtocol.isFinalOrderConfirmationLabel(act.reason)
+
+                        // HARD LOCK: If user asked to pay by CARD / change payment, NEVER tap Place Order / Confirm COD!
+                        if (wantsCardOrPaymentChange && isFinalOrder) {
+                            lastActionDesc = "BLOCKED_PLACE_ORDER: User requested CARD / Change payment! Do NOT tap '$label' while Cash/COD is selected — tap 'Change' / 'Change payment' / payment selector instead!"
+                            history.add("Safety: Blocked '$label' because user wants Card/change payment")
+                            logsStore.logActivity("S$stepNum: Blocked '$label' (user wants Card!)", "SAFETY")
+                            AutopilotTiming.pauseSafely(250L)
+                            continue
+                        }
+
                         if (VisionAgentProtocol.isAddToCartAction(label, act.reason) && !addApproved) {
-                            lastAskedQuestion = "Should I add '${label.take(45)}' to your cart? Yes or No."
+                            pendingGateKind = GateKind.ADD_TO_CART
+                            lastAskedQuestion = tr("কার্টে যোগ করব? হ্যাঁ বা না বলুন।", "Should I add this to your cart? Yes or No.")
                             waitingForAnswer = true
                             onClearSummary()
                             logsStore.logActivity("S$stepNum: Asked before Add '${label.take(35)}'", "SAFETY")
-                            respond(
-                                if (prefs.languagePref == LanguagePref.ENGLISH_ONLY) {
-                                    "Should I add '${label.take(45)}' to your cart? Yes or No."
-                                } else {
-                                    "'${label.take(45)}' কার্টে যোগ করব? Yes বা No বলুন।"
-                                },
-                                true
-                            )
+                            respond(tr("কার্টে যোগ করব? হ্যাঁ বা না বলুন।", "Should I add '${label.take(45)}' to your cart? Yes or No."), true)
                             return@launch
                         }
                         if (VisionAgentProtocol.isAddToCartAction(label, act.reason)) {
                             addApproved = false
                         }
-                        if (VisionAgentProtocol.isRiskyLabel(label) || VisionAgentProtocol.isRiskyLabel(act.reason)) {
+                        if (isFinalOrder && !finalOrderApproved) {
+                            pendingGateKind = GateKind.FINAL_ORDER
+                            lastAskedQuestion = tr("এখন অর্ডারটি প্লেস করব? হ্যাঁ বা না বলুন।", "Should I place this final order now? Yes or No.")
+                            waitingForAnswer = true
+                            onClearSummary()
+                            logsStore.logActivity("S$stepNum: Paused before FINAL order '${label.take(40)}'", "SAFETY")
+                            respond(tr("এখন অর্ডারটি চূড়ান্তভাবে প্লেস করব? (বিল ও পেমেন্ট মাধ্যম ঠিক আছে তো?) হ্যাঁ বা না বলুন।", "Should I place this final order ('${label.take(45)}') now? Yes or No."), true)
+                            return@launch
+                        }
+                        if (isFinalOrder) {
+                            finalOrderApproved = false
+                        } else if (VisionAgentProtocol.isRiskyLabel(label) || VisionAgentProtocol.isRiskyLabel(act.reason)) {
                             if (!riskyApproved) {
-                                lastAskedQuestion = "The next button is '${label.take(45)}' — should I continue? Yes or No."
+                                pendingGateKind = GateKind.RISKY_ACTION
+                                lastAskedQuestion = tr("পরের ধাপ: '${label.take(40)}' — এগিয়ে যাব? হ্যাঁ বা না বলুন।", "Next button is '${label.take(45)}' — should I continue? Yes or No.")
                                 waitingForAnswer = true
                                 onClearSummary()
                                 logsStore.logActivity("S$stepNum: Paused before risky '${label.take(40)}'", "SAFETY")
-                                respond(tr("পরের বাটনটি হলো '${label.take(45)}' — আমি কি এগিয়ে যাব? Yes বা No বলুন।", "The next button is '${label.take(45)}' — should I continue? Yes or No."), true)
+                                respond(lastAskedQuestion, true)
                                 return@launch
                             }
-                            // Consume one-time user Yes/হ্যাঁ approval immediately and tap through (fixes Pay ₹144 loop!)
                             riskyApproved = false
                             logsStore.logActivity("S$stepNum: Approved risky tap '${label.take(40)}'", "SAFETY")
+                        }
+                        // Always clear stale approvals whenever any tap actually executes
+                        addApproved = false
+                        riskyApproved = false
+                        finalOrderApproved = false
+                        if (label.contains("change", ignoreCase = true) || label.contains("payment", ignoreCase = true) || label.contains("card", ignoreCase = true)) {
+                            wantsCardOrPaymentChange = false
                         }
                         onSetIdleState()
                         AutopilotTiming.pauseSafely(180L)
                         val (ok, tapped) = svc.tapElementByIndex(act.mark)
-                        lastActionDesc = "TAP_MARK #${act.mark} \"${tapped.take(35)}\" (${if (ok) "OK" else "FAILED"})"
+                        val cleanTapped = com.bondhu.assistant.accessibility.AccessibilityNodeActions.dedupeRepeatedLabel(tapped)
+                        lastActionDesc = "TAP_MARK #${act.mark} \"${cleanTapped.take(35)}\" (${if (ok) "OK" else "FAILED"})"
                         history.add("S$stepNum [$curPkg]: $lastActionDesc")
                         logsStore.logActivity("S$stepNum [$curPkg]: $lastActionDesc", "VISION")
                         AutopilotTiming.pauseSafely(1500L)
@@ -330,15 +382,19 @@ internal class VisionAgentRunner(
                     is VisionAction.TapXY -> {
                         if (VisionAgentProtocol.isRiskyLabel(act.reason)) {
                             if (!riskyApproved) {
-                                lastAskedQuestion = "Next action is '${act.reason}' — should I continue? Yes or No."
+                                pendingGateKind = GateKind.RISKY_ACTION
+                                lastAskedQuestion = tr("পরের কাজটি: '${act.reason}' — এগিয়ে যাব? হ্যাঁ বা না বলুন।", "Next action is '${act.reason}' — should I continue? Yes or No.")
                                 waitingForAnswer = true
                                 onClearSummary()
-                                respond(tr("পরের কাজটি হলো '${act.reason}' — আমি কি এগিয়ে যাব? Yes বা No বলুন।", "The next action is '${act.reason}' — should I continue? Yes or No."), true)
+                                respond(lastAskedQuestion, true)
                                 return@launch
                             }
                             riskyApproved = false
                             logsStore.logActivity("S$stepNum: Approved risky TAP_XY '${act.reason}'", "SAFETY")
                         }
+                        addApproved = false
+                        riskyApproved = false
+                        finalOrderApproved = false
                         onSetIdleState()
                         AutopilotTiming.pauseSafely(180L)
                         val ok = svc.tapNormalized(act.normX, act.normY)
